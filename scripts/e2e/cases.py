@@ -5,18 +5,14 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from framework import Skip, case, expect
-from harness import BACKEND, backend_python, http, strip_ansi
+from harness import BACKEND, backend_python, free_port, http, strip_ansi
 from terminal import Term
-
-CODER = "e2e-coder-q4_k_m"
-
-
-def engine_btn(page):
-    return page.get_by_role("button", name="Engine").first
-
 
 def model_btn(page):
     return page.get_by_role("button", name="Model").first
@@ -35,36 +31,486 @@ def send(page, text: str):
 
 
 # ------------------------------------------------------------------ GUI
-@case("gui", "App loads and the engine dropdown comes before the model dropdown")
+def new_chat(pg):
+    """The sidebar's + New chat: the settings dialog first, then the conversation."""
+    pg.get_by_test_id("sidebar-new-chat").click()
+    pg.wait_for_selector("[data-testid=chat-setup]", timeout=20000)
+    pg.get_by_test_id("chat-setup-start").click()
+    pg.wait_for_selector("[data-testid=chat-setup]", state="detached", timeout=20000)
+    pg.wait_for_timeout(500)
+
+
+def enter(pg, ui):
+    """Load the app and go past the start page into the most recent project (what opening the app used to do by itself)."""
+    pg.goto(ui)
+    pg.wait_for_selector("[data-testid=welcome]", timeout=30000)
+    pg.get_by_test_id("recent-project").filter(has_text="/proj").first.click()
+    pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+
+
+@case("gui", "Start page: + New chat, Open folder, New project and the recent projects; nothing opens by itself")
+def gui_start_page(c):
+    pg, st = c.page, c.stack
+    pg.goto(st.ui)
+    pg.wait_for_selector("[data-testid=welcome]", timeout=30000)
+    expect(pg.get_by_test_id("model-load-status").count() == 0, "the chat must not open before you choose")
+    for t in ("welcome-new-chat", "welcome-open-folder", "welcome-new-project"):
+        expect(pg.get_by_test_id(t).is_visible(), f"{t} is missing from the start page")
+    expect("+ New chat" in pg.get_by_test_id("welcome-new-chat").inner_text(), "the first action should read '+ New chat'")
+    pg.get_by_test_id("recent-project").first.wait_for(timeout=30000)               # the list appears once the backend has answered
+    recent = pg.get_by_test_id("recent-project")
+    expect(recent.count() == 1 and "proj" in recent.first.inner_text(), f"the recent projects list is wrong: {recent.all_inner_texts()}")
+    expect(http("GET", f"{st.api}/api/sessions") == [], "the start page must not create a conversation")
+    for t in ("welcome-new-chat", "welcome-open-folder", "welcome-new-project"):
+        box = pg.get_by_test_id(t).bounding_box()
+        expect(box and abs(box["width"] - box["height"]) < 2 and 100 <= box["width"] <= 200, f"{t} should be a compact square tile: {box}")
+        expect(pg.get_by_test_id(t).locator("svg").count() == 1, f"{t} should show its icon")
+    pg.get_by_test_id("welcome-new-chat").click()
+    pg.wait_for_selector("[data-testid=chat-setup]", timeout=20000)               # the model settings come first
+    expect(pg.get_by_test_id("no-ollama-notice").count() == 0, "the setup notice must not show while Ollama is available")
+    expect(http("GET", f"{st.api}/api/sessions") == [], "nothing is created until the settings are confirmed")
+    pick(pg, "Chat model", "fake-coder")
+    pick(pg, "Chat context", "16K")
+    pg.get_by_test_id("chat-setup-start").click()
+    pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+    made = http("GET", f"{st.api}/api/sessions")
+    expect(len(made) == 1 and made[0]["model"] == "fake-coder:1b" and made[0]["num_ctx"] == 16384, f"+ New chat should start one conversation with the chosen settings: {made}")
+    listed = http("GET", f"{st.api}/api/projects")
+    expect(all(x["id"] != made[0]["project_id"] for x in listed), f"a chat with no folder must not show up as a project: {listed}")
+    expect("fake-coder" in model_btn(pg).inner_text(), "the chat window shows the chosen model")
+    pick(pg, "Context window", "32K")                                             # and the same settings stay editable in the chat window
+    expect(http("GET", f"{st.api}/api/sessions")[0]["num_ctx"] == 32768, "the context window can still be changed in the chat window")
+    pg.get_by_test_id("go-welcome").click()
+    pg.wait_for_selector("[data-testid=welcome]")
+    pg.get_by_test_id("welcome-start-new").click()                                 # cancelling the settings creates nothing
+    pg.wait_for_selector("[data-testid=chat-setup]")
+    pg.get_by_role("button", name="Cancel").click()
+    pg.wait_for_selector("[data-testid=welcome]")
+    expect(len(http("GET", f"{st.api}/api/sessions")) == 1, "Cancel must not create a conversation")
+    pg.get_by_test_id("recent-project").filter(has_text="/proj").first.click()
+    pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+    expect(len(http("GET", f"{st.api}/api/sessions")) == 1, "opening a recent project must not add a conversation")
+
+
+@case("gui", "Start page resumes the last conversation; a conversation with no folder is a chat, one in a folder is a session")
+def gui_resume_and_wording(c):
+    pg, st = c.page, c.stack
+    state_sid = lambda: (http("GET", f"{st.api}/api/state").get("state") or {}).get("session", {}).get("id")      # noqa: E731
+    if pg.get_by_test_id("welcome").count() == 0:
+        pg.get_by_test_id("go-welcome").click()
+    pg.wait_for_selector("[data-testid=welcome]")
+
+    # a chat without a folder: "chat" everywhere
+    pg.get_by_test_id("welcome-start-new").click()
+    pg.wait_for_selector("[data-testid=chat-setup]", timeout=20000)
+    expect("New chat" in pg.get_by_test_id("chat-setup").locator("xpath=ancestor::*[@role='dialog']").inner_text(), "the dialog of a no-folder conversation is a chat")
+    expect("Start chat" in pg.get_by_test_id("chat-setup-start").inner_text(), "the button should read Start chat")
+    pg.get_by_test_id("chat-setup-start").click()
+    pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+    pg.wait_for_timeout(500)
+    chat_id = state_sid()
+    side = pg.locator("aside")
+    expect("recent chats" in side.inner_text().lower() and "New chat" in pg.get_by_test_id("sidebar-new-chat").inner_text(), f"no folder: the sidebar speaks of chats: {side.inner_text()[:300]}")
+    expect("New chat" in side.inner_text(), "an unnamed chat is shown as 'New chat', not 'New session'")
+
+    # back on the start page the first tile picks up where we left off
+    pg.get_by_test_id("go-welcome").click()
+    pg.get_by_test_id("welcome-resume").wait_for(timeout=20000)
+    tile = pg.get_by_test_id("welcome-resume")
+    expect("Resume chat" in tile.inner_text() and "New chat" in tile.inner_text(), f"the tile should offer to resume the chat: {tile.inner_text()}")
+    expect(pg.get_by_test_id("welcome-new-chat").count() == 0 and pg.get_by_test_id("welcome-start-new").count() == 1, "with history the new chat moves to a link in Recent")
+    expect(pg.get_by_test_id("recent-chat").count() >= 1, "the chats without a folder are listed under Recent")
+    tile.click()
+    pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+    pg.wait_for_timeout(500)
+    expect(state_sid() == chat_id, f"Resume should reopen the conversation that was open last ({chat_id}), not another: {state_sid()}")
+
+    # a session in a folder: "session" everywhere
+    pg.get_by_test_id("go-welcome").click()
+    pg.get_by_test_id("recent-project").filter(has_text="/proj").first.click()
+    pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+    pg.get_by_test_id("sidebar-new-chat").click()
+    pg.wait_for_selector("[data-testid=chat-setup]", timeout=20000)
+    dlg = pg.get_by_test_id("chat-setup").locator("xpath=ancestor::*[@role='dialog']").inner_text()
+    expect("New session" in dlg and "Start session" in pg.get_by_test_id("chat-setup-start").inner_text(), f"in a folder it is a session: {dlg[:200]}")
+    pg.get_by_test_id("chat-setup-start").click()
+    pg.wait_for_selector("[data-testid=chat-setup]", state="detached", timeout=20000)
+    pg.wait_for_timeout(500)
+    session_id = state_sid()
+    expect(session_id != chat_id, "a new session was made in the folder")
+    side = pg.locator("aside").inner_text()
+    expect("recent sessions" in side.lower() and "New session" in pg.get_by_test_id("sidebar-new-chat").inner_text(), f"in a folder the sidebar speaks of sessions: {side[:300]}")
+    expect(pg.get_by_role("button", name="Delete session").count() >= 1 or pg.locator("[aria-label='Delete session']").count() >= 1, "the delete button says session")
+
+    pg.get_by_test_id("go-welcome").click()
+    pg.get_by_test_id("welcome-resume").wait_for(timeout=20000)
+    tile = pg.get_by_test_id("welcome-resume")
+    expect("Resume session" in tile.inner_text() and "proj" in tile.inner_text(), f"the tile should offer the session and its folder: {tile.inner_text()}")
+    tile.click()
+    pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+    pg.wait_for_timeout(500)
+    expect(state_sid() == session_id, f"Resume should reopen the session in the folder ({session_id}): {state_sid()}")
+
+
+@case("gui", "New chat while Ollama is not running points to zeus-agent.web.app for the setup steps")
+def gui_new_chat_without_ollama(c):
+    import json
+    pg = c.page
+    if pg.get_by_test_id("welcome").count() == 0:
+        pg.get_by_test_id("go-welcome").click()
+        pg.wait_for_selector("[data-testid=welcome]")
+
+    def ollama_down(route):                                                         # the same answer as a computer where Ollama is not running
+        r = route.fetch()
+        doc = r.json()
+        doc.update({"connected": False, "error": "connection refused"})
+        route.fulfill(response=r, body=json.dumps(doc), content_type="application/json")
+    pg.route("**/api/ollama/status", ollama_down)
+    try:
+        pg.get_by_test_id("welcome-start-new").click()
+        pg.get_by_test_id("no-ollama-notice").wait_for(timeout=20000)
+        note = pg.get_by_test_id("no-ollama-notice")
+        link = note.locator("a")
+        expect(link.count() == 1 and link.get_attribute("href") == "https://zeus-agent.web.app/", f"the notice should link to the setup steps: {note.inner_text()}")
+        expect("Ollama is not available" in note.inner_text() and "llama.cpp" not in note.inner_text(), "the notice should say what is missing")
+        expect(pg.get_by_test_id("chat-setup-start").is_enabled(), "the chat can still be started: the model can be chosen later")
+    finally:
+        pg.unroute("**/api/ollama/status")
+        pg.get_by_role("button", name="Cancel").click()
+    pg.wait_for_selector("[data-testid=welcome]")
+    pg.get_by_test_id("welcome-start-new").click()
+    pg.wait_for_selector("[data-testid=chat-setup]")
+    try:                                                                            # opening the dialog re-reads Ollama's status: the notice leaves once that answer is in
+        pg.get_by_test_id("no-ollama-notice").wait_for(state="detached", timeout=10000)
+    except Exception:
+        pass
+    expect(pg.get_by_test_id("no-ollama-notice").count() == 0, "the notice goes away when Ollama is available again")
+    pg.get_by_role("button", name="Cancel").click()
+    pg.wait_for_selector("[data-testid=welcome]")
+
+
+@case("gui", "Choosing a model unloads the previous one, shows the load progress under the dropdown, and Enter waits until the model is loaded")
+def gui_model_load_progress(c):
+    pg, st = c.page, c.stack
+    ps = lambda: sorted(m["name"] for m in http("GET", f"http://127.0.0.1:{st.ollama_port}/api/ps")["models"])     # noqa: E731
+    if pg.get_by_test_id("model-load-status").count() == 0:
+        if pg.get_by_test_id("welcome").count() == 0:
+            pg.get_by_test_id("go-welcome").click()
+        pg.get_by_test_id("recent-project").first.click()
+        pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+    status = pg.get_by_test_id("model-load-status")
+    pick(pg, "Model", "fake-coder")
+    pg.locator("[data-testid=model-load-status][data-phase=ready]").wait_for(timeout=15000)
+    expect(ps() == ["fake-coder:1b"], f"the chosen model should be loaded: {ps()}")
+    txt = status.inner_text()
+    expect("fake-coder:1b" in txt and "loaded" in txt and "100% GPU" in txt, f"the stats should name the model and say where it runs: {txt}")
+    sb, mdl = status.bounding_box(), model_btn(pg).bounding_box()
+    expect(sb["y"] >= mdl["y"] + mdl["height"] - 1 and abs(sb["x"] - mdl["x"]) <= 40, f"the stats belong right below the model dropdown: model {mdl}, status {sb}")
+
+    pick(pg, "Model", "fake-slow")                                                 # slow to load (2 s in the fake)
+    loading = pg.locator("[data-testid=model-load-status][data-phase=loading], [data-testid=model-load-status][data-phase=unloading]")
+    loading.first.wait_for(timeout=5000)
+    expect("fake-slow:1b" in status.inner_text() and "not ready" in status.inner_text() or "Unloading" in status.inner_text(), f"the progress should name the model: {status.inner_text()}")
+    expect(pg.locator(".zeus-indeterminate").count() == 1, "a progress bar should show while loading")
+    sid = http("GET", f"{st.api}/api/sessions")[0]["id"]
+    before = len(http("GET", f"{st.api}/api/sessions/{sid}/messages"))
+    pg.locator("textarea").first.fill("hello while loading")                         # typing is allowed...
+    pg.locator("textarea").first.press("Enter")                                      # ...Enter waits for the model
+    pg.get_by_test_id("queued-chip").wait_for(timeout=3000)
+    expect(len(http("GET", f"{st.api}/api/sessions/{sid}/messages")) == before, "the prompt must not be sent while the model is loading")
+    pg.locator("[data-testid=model-load-status][data-phase=ready]").wait_for(timeout=20000)
+    pg.get_by_test_id("queued-chip").wait_for(state="detached", timeout=10000)
+    pg.wait_for_function("() => document.body.innerText.includes('Hello from fake ollama')", timeout=20000)         # the queued prompt was sent and answered
+    expect(ps() == ["fake-slow:1b"], f"the previous model should have been unloaded: {ps()}")
+    expect(len(http("GET", f"{st.api}/api/sessions/{sid}/messages")) > before, "the queued prompt should have been sent once the model was ready")
+
+    pick(pg, "Model", "fake-coder")                                                  # leave the conversation as the other cases expect it
+    pg.locator("[data-testid=model-load-status][data-phase=ready]").wait_for(timeout=15000)
+    expect(ps() == ["fake-coder:1b"], f"switching back should unload the slow model: {ps()}")
+    expect("Loaded in" in status.inner_text(), f"after a real load the stats say how long it took: {status.inner_text()}")
+
+    pg.reload()                                                                      # the stats do not disappear: they are read from what is in memory
+    pg.wait_for_selector("[data-testid=welcome]", timeout=30000)
+    pg.get_by_test_id("recent-project").first.click()
+    pg.locator("[data-testid=model-load-status][data-phase=ready]").wait_for(timeout=15000)
+    txt = status.inner_text()
+    expect("fake-coder:1b" in txt and "100% GPU" in txt and "Size" in txt and "Context" in txt, f"the loaded model's stats should still be shown after a reload: {txt}")
+    http("POST", f"http://127.0.0.1:{st.ollama_port}/api/generate", {"model": "fake-coder:1b", "keep_alive": 0})          # the engine frees it (Ollama does this after a few idle minutes)
+    pg.locator("[data-testid=model-load-status][data-phase=idle]").wait_for(timeout=25000)
+    expect("not loaded" in status.inner_text() and pg.get_by_test_id("model-load-now").count() == 1, f"an unloaded model should say so and offer Load now: {status.inner_text()}")
+    pg.get_by_test_id("model-load-now").click()
+    pg.locator("[data-testid=model-load-status][data-phase=ready]").wait_for(timeout=15000)
+    expect(ps() == ["fake-coder:1b"], f"Load now should load the model again: {ps()}")
+
+
+class _Pages(BaseHTTPRequestHandler):
+    """A tiny web service for the Browser tool: /page can be framed, /denied sends X-Frame-Options: DENY, /api answers JSON."""
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body, ctype, extra = b"<html><head><title>E2E Page</title></head><body><h1>hello from the browser tool</h1></body></html>", "text/html", {}
+        if self.path.startswith("/denied"):
+            body, extra = b"<html><head><title>Denied</title></head><body>private</body></html>", {"X-Frame-Options": "DENY"}
+        elif self.path.startswith("/api"):
+            body, ctype = b'{"service": "up"}', "application/json"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        for k, v in extra.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@case("gui", "Links open in the Browser tool on the right: from the chat and from command output, with the address bar, back, and pages that refuse to be shown")
+def gui_browser_tool(c):
+    pg, st = c.page, c.stack
+    port = free_port()
+    srv = ThreadingHTTPServer(("127.0.0.1", port), _Pages)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        if pg.get_by_test_id("model-load-status").count() == 0:
+            if pg.get_by_test_id("welcome").count() == 0:
+                pg.get_by_test_id("go-welcome").click()
+            pg.get_by_test_id("recent-project").first.click()
+            pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+        pg.get_by_role("button", name="Browser", exact=True).first.click()                    # the tab exists and starts empty
+        pg.get_by_test_id("browser-empty").wait_for(timeout=5000)
+
+        send(pg, f"LINK {base}/page")                                                          # a link in a chat answer...
+        pg.get_by_test_id("web-link").first.wait_for(timeout=30000)
+        pg.get_by_role("button", name="Files", exact=True).first.click()                       # (the tool is not what is showing now)
+        pg.get_by_test_id("web-link").first.click()                                            # ...opens the tool, on the right
+        pg.get_by_test_id("browser-frame").wait_for(timeout=15000)
+        page = pg.frame_locator("[data-testid=browser-frame]")
+        page.get_by_text("hello from the browser tool").wait_for(timeout=10000)
+        tool, box = pg.get_by_test_id("browser-tool").bounding_box(), pg.locator("textarea").first.bounding_box()
+        expect(tool["x"] >= box["x"] + box["width"] - 2, f"the tool should open on the right of the chat: tool {tool}, prompt {box}")
+        pg.get_by_test_id("browser-title").wait_for(timeout=10000)
+        expect("E2E Page" in pg.get_by_test_id("browser-title").inner_text(), "the tool should show the page's title")
+
+        addr = pg.get_by_test_id("browser-address")                                            # the address bar takes a bare host:port
+        addr.fill(f"127.0.0.1:{port}/api")
+        addr.press("Enter")
+        pg.wait_for_function("() => document.querySelector('[data-testid=browser-address]').value.includes('/api')")
+        pg.get_by_test_id("browser-frame").wait_for(timeout=10000)
+        expect(addr.input_value() == f"{base}/api", f"the address should be completed to a full address: {addr.input_value()}")
+
+        addr.fill(f"{base}/denied")                                                            # a page that refuses to be framed says so, and why
+        addr.press("Enter")
+        pg.get_by_test_id("browser-blocked").wait_for(timeout=10000)
+        expect("X-Frame-Options" in pg.get_by_test_id("browser-blocked").inner_text() and pg.get_by_test_id("browser-open-external").count() == 1, "the blocked page should name the header and offer your own browser")
+        expect(pg.get_by_test_id("browser-frame").count() == 0, "a page that refuses framing must not be framed unless asked")
+        pg.get_by_test_id("browser-show-anyway").click()
+        pg.get_by_test_id("browser-frame").wait_for(timeout=5000)
+
+        addr.fill("127.0.0.1:1")                                                               # nothing listens there
+        addr.press("Enter")
+        pg.get_by_test_id("browser-error").wait_for(timeout=15000)
+        expect("Nothing answered" in pg.get_by_test_id("browser-error").inner_text(), f"an address nobody answers at should say so: {pg.get_by_test_id('browser-error').inner_text()}")
+        addr.fill("javascript:alert(1)")
+        addr.press("Enter")
+        pg.get_by_test_id("browser-error").wait_for(timeout=5000)
+        expect("not a web address" in pg.get_by_test_id("browser-error").inner_text(), "javascript: must be refused")
+
+        pg.get_by_role("button", name="Back").click()                                          # back goes through the addresses opened in the tool, newest first
+        pg.get_by_test_id("browser-blocked").wait_for(timeout=15000)                           # /denied (the unreachable address and javascript: before it are behind us)
+        pg.get_by_role("button", name="Back").click()
+        pg.get_by_test_id("browser-frame").wait_for(timeout=15000)
+        expect(addr.input_value() == f"{base}/api", f"going back should return to the service: {addr.input_value()}")
+        pg.get_by_role("button", name="Back").click()
+        pg.wait_for_function("() => document.querySelector('[data-testid=browser-address]').value.endsWith('/page')")
+        pg.get_by_test_id("browser-frame").wait_for(timeout=15000)
+        pg.frame_locator("[data-testid=browser-frame]").get_by_text("hello from the browser tool").wait_for(timeout=10000)
+        expect(pg.get_by_role("button", name="Back").is_disabled(), "the first page has nothing behind it")
+        pg.get_by_role("button", name="Forward").click()
+        pg.wait_for_function("() => document.querySelector('[data-testid=browser-address]').value.endsWith('/api')")
+
+        pg.get_by_role("button", name="Terminal", exact=True).first.click()                    # an address in command output is a link too
+        cmd = pg.get_by_label("Terminal command")
+        cmd.fill(f"echo serving at {base}/api")
+        cmd.press("Enter")
+        pg.locator("[aria-label='Terminal output'] [data-testid=web-link]").first.wait_for(timeout=15000)
+        pg.locator("[aria-label='Terminal output'] [data-testid=web-link]").first.click()
+        pg.get_by_test_id("browser-frame").wait_for(timeout=15000)
+        expect(addr.input_value() == f"{base}/api", f"the link in the terminal output should open in the tool: {addr.input_value()}")
+    finally:
+        srv.shutdown()
+
+
+@case("gui", "Token usage window: a window of its own with tokens, latency and processing time per response, any conversation selectable, live and light on the backend")
+def gui_usage_window(c):
+    pg, st = c.page, c.stack
+    if pg.get_by_test_id("model-load-status").count() == 0:
+        if pg.get_by_test_id("welcome").count() == 0:
+            pg.get_by_test_id("go-welcome").click()
+        pg.get_by_test_id("recent-project").first.click()
+        pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+    pg.get_by_role("button", name="Files", exact=True).first.click()
+    send(pg, "Say hi for the usage window")
+    pg.get_by_text("Hello from fake ollama").last.wait_for(timeout=30000)
+    pg.wait_for_function("() => document.querySelector('[data-testid=open-usage]').innerText.match(/In\\/Out: [1-9]/)", timeout=15000)       # the status bar counts the tokens
+
+    with pg.context.expect_page() as opened:                                                  # the button opens a window of its own...
+        pg.get_by_test_id("open-usage").click()
+    win = opened.value
+    win.wait_for_load_state()
+    win.get_by_test_id("usage-window").wait_for(timeout=15000)
+    expect(win.url != pg.url and "window=usage" in win.url, f"the usage window should be its own page: {win.url}")
+    expect(pg.get_by_test_id("model-load-status").is_visible(), "the main window stays as it was")
+    win.get_by_test_id("usage-session").wait_for(timeout=15000)                                  # ...on the conversation that was open
+    for title in ("Tokens per response", "Response latency", "Where the time went", "Generation speed", "Running total of tokens"):
+        expect(win.get_by_role("img", name=title).count() == 1, f"the window should chart '{title}'")
+    for card in ("Tokens", "Responses", "Time to first token", "Response time", "Speed", "Processing time"):
+        expect(win.get_by_text(card, exact=True).count() >= 1, f"the window should show the '{card}' figure")
+    expect(win.locator("[data-testid=usage-table] tbody tr").count() >= 1, "every response should be listed")
+    first_row = win.locator("[data-testid=usage-table] tbody tr").first.inner_text()
+    expect("fake-coder" in first_row and "11" in first_row and "7" in first_row, f"the row should hold the model and the engine's token counts (11 in, 7 out): {first_row!r}")
+    chart = win.get_by_role("img", name="Tokens per response")                                    # hovering a chart reads the exact values
+    box = chart.bounding_box()
+    win.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    win.get_by_test_id("chart-tooltip").first.wait_for(timeout=5000)
+    tip = win.get_by_test_id("chart-tooltip").first.inner_text()
+    expect("Input" in tip and "Output" in tip, f"the tooltip should show input and output tokens: {tip!r}")
+    win.mouse.move(5, 5)
+
+    responses = lambda: int(re.search(r"\d+", win.get_by_test_id("usage-card-responses").inner_text().split("\n")[1]).group())      # noqa: E731
+    before = responses()
+    send(pg, "A second prompt while the usage window is open")                                   # it follows the conversation live
+    win.wait_for_function("(b) => parseInt(document.querySelector('[data-testid=usage-card-responses]').innerText.split('\\n')[1]) > b", arg=before, timeout=15000)
+    expect(responses() > before, "the window should show the new response without being refreshed")
+
+    reqs = []
+    win.on("request", lambda r: reqs.append(r.url) if "/api/usage/" in r.url else None)
+    win.wait_for_timeout(7000)                                                                    # idle: polling must stay modest (one at a time, every ~2 s)
+    expect(len(reqs) <= 12, f"the window polled too often: {len(reqs)} requests in 7 s")
+    expect(len(reqs) >= 2, "the window should keep polling while it is live")
+    win.get_by_role("button", name="Pause live updates").click()
+    win.wait_for_timeout(300)
+    del reqs[:]
+    win.wait_for_timeout(5000)
+    expect(len(reqs) == 0, f"a paused window must not poll: {reqs}")
+    win.get_by_role("button", name="Resume live updates").click()
+
+    win.get_by_role("button", name="Conversation").click()                                       # any conversation can be chosen, and all of them compared
+    win.get_by_role("option", name=re.compile("All conversations")).click()
+    win.get_by_test_id("usage-all").wait_for(timeout=10000)
+    expect(win.get_by_test_id("usage-all-row").count() >= 1, "the overview should list the conversations")
+    win.get_by_test_id("usage-all-row").first.click()
+    win.get_by_test_id("usage-session").wait_for(timeout=10000)
+
+    http("GET", f"{st.api}/api/usage/sessions")                                                   # the main window is not slowed down by the other one
+    t0 = time.monotonic()
+    pg.get_by_role("button", name="Changes", exact=True).first.click()
+    pg.get_by_role("button", name="Files", exact=True).first.click()
+    expect(time.monotonic() - t0 < 3, "the main window should stay responsive while the usage window is open")
+    win.close()
+    expect(pg.get_by_test_id("model-load-status").is_visible(), "closing the usage window leaves the main window as it was")
+
+
+@case("gui", "A chat with no folder answers normally and asks for a folder, in the chat, only when a file is needed")
+def gui_no_folder_chat(c):
+    pg, st = c.page, c.stack
+    ws2 = st.tmp / "ws2"
+    ws2.mkdir()
+    proj = http("POST", f"{st.api}/api/projects", {"path": str(ws2)})
+    http("PUT", f"{st.api}/api/projects/{proj['id']}/permissions", {"mode": "trusted", "custom": {}})
+    pg.goto(st.ui)
+    pg.wait_for_selector("[data-testid=welcome]", timeout=30000)
+    pg.get_by_test_id("welcome-start-new").click()
+    pg.wait_for_selector("[data-testid=chat-setup]", timeout=20000)
+    pick(pg, "Chat model", "fake-coder")
+    pg.get_by_test_id("chat-setup-start").click()
+    pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+    pg.get_by_role("button", name="Files", exact=True).first.click()
+    pg.get_by_test_id("no-folder-note").wait_for(timeout=10000)                       # the side panels say there is no folder yet
+    send(pg, "Say hello")
+    pg.get_by_text("Hello from fake ollama").first.wait_for(timeout=30000)
+    expect(pg.get_by_test_id("workspace-card").count() == 0, "a plain conversation must not ask for a folder")
+    send(pg, "CREATE the file")
+    pg.get_by_test_id("workspace-card").wait_for(timeout=30000)                       # now it asks, in the chat
+    expect(not (ws2 / "hello.py").exists(), "nothing may be written before a folder is chosen")
+    pg.get_by_test_id("workspace-path").fill(str(ws2))
+    pg.get_by_test_id("workspace-use").click()
+    pg.get_by_text("Done.").first.wait_for(timeout=30000)
+    expect((ws2 / "hello.py").exists() and "hi from e2e" in (ws2 / "hello.py").read_text(), "the file should be created in the folder that was chosen")
+    expect(pg.get_by_test_id("workspace-card").count() == 0, "the question goes away once answered")
+    sess = [x for x in http("GET", f"{st.api}/api/sessions") if x["project_id"] == proj["id"]]
+    expect(len(sess) == 1, f"the chat should now belong to the chosen folder: {sess}")
+    expect(pg.get_by_text("Say hello").count() >= 1, "the conversation stays on screen when the chat moves into the folder")
+    pg.get_by_test_id("no-folder-note").wait_for(state="detached", timeout=10000)      # and the panels show the folder
+
+
+@case("gui", "New agent and Skills: saved as files in the project's .zeus or ~/.zeus, an agent can start a chat, /<skill> applies a skill")
+def gui_agents_and_skills(c):
+    pg, st = c.page, c.stack
+    enter(pg, st.ui)
+    proj_zeus = st.project_dir / ".zeus"
+    # an agent for this project
+    pg.get_by_test_id("sidebar-new-agent").click()
+    pg.get_by_test_id("kit-dialog").wait_for(timeout=10000)
+    expect(pg.get_by_test_id("kit-empty").is_visible(), "no agents should exist yet")
+    pg.get_by_test_id("kit-name").fill("Haiku bot")
+    pg.get_by_test_id("kit-description").fill("Answers in haiku")
+    pg.get_by_test_id("kit-instructions").fill("Always answer in a haiku.")
+    expect("/.zeus/agents/" in pg.get_by_test_id("kit-where").inner_text(), "the dialog should show where the agent is saved")
+    pg.get_by_test_id("kit-save").click()
+    pg.get_by_test_id("kit-item").first.wait_for(timeout=10000)
+    f = proj_zeus / "agents" / "haiku-bot.md"
+    expect(f.is_file() and "Always answer in a haiku." in f.read_text() and "name: Haiku bot" in f.read_text(), "the agent should be a Markdown file in <project>/.zeus/agents")
+    pg.get_by_role("button", name="Close", exact=True).first.click()
+    # a skill for every project
+    pg.get_by_test_id("sidebar-skills").click()
+    pg.get_by_test_id("kit-name").fill("Release notes")
+    pg.get_by_test_id("kit-description").fill("How we write release notes")
+    pg.get_by_test_id("kit-instructions").fill("Group the notes by feature.")
+    pick(pg, "Save for", "All projects")
+    pg.get_by_test_id("kit-save").click()
+    pg.get_by_test_id("kit-item").first.wait_for(timeout=10000)
+    sk = st.home / "skills" / "release-notes" / "SKILL.md"
+    expect(sk.is_file() and "Group the notes by feature." in sk.read_text(), f"the skill should be saved in the user's zeus folder: {sk}")
+    pg.get_by_role("button", name="Close", exact=True).first.click()
+    # a chat that starts with the agent
+    pg.get_by_test_id("sidebar-new-chat").click()
+    pg.wait_for_selector("[data-testid=chat-setup]", timeout=20000)
+    pick(pg, "Chat agent", "Haiku bot")
+    pg.get_by_test_id("chat-setup-start").click()
+    pg.get_by_test_id("agent-chip").wait_for(timeout=20000)
+    expect("haiku-bot" in pg.get_by_test_id("agent-chip").inner_text(), "the chat should show its agent")
+    mine = [x for x in http("GET", f"{st.api}/api/sessions") if x.get("agent") == "haiku-bot"]
+    expect(len(mine) == 1, f"the session should remember its agent: {mine}")
+    # /<skill> applies the skill to that request
+    pg.wait_for_timeout(500)
+    box = pg.locator("textarea").first
+    box.fill("/release-notes summarise the week")
+    box.press("Enter")
+    pg.get_by_text("Hello from fake ollama").last.wait_for(timeout=30000)
+    msgs = http("GET", f"{st.api}/api/sessions/{mine[0]['id']}/messages")
+    first = next(m for m in msgs if m["role"] == "user")["content"]
+    expect("[Skill: Release notes]" in first and "Group the notes by feature." in first and first.endswith("summarise the week"), f"the skill should travel with the request: {first!r}")
+    sent = json.dumps(st.ollama_requests()[-1])
+    expect("Always answer in a haiku." in sent, "the agent's instructions should be in what the model is sent")
+    # clean up through the interface (and the folders it made go with the last entry)
+    for kind_btn in ("sidebar-new-agent", "sidebar-skills"):
+        pg.get_by_test_id(kind_btn).click()
+        pg.get_by_test_id("kit-delete").first.wait_for(timeout=10000)
+        pg.get_by_test_id("kit-delete").first.click()
+        pg.get_by_test_id("confirm-ok").click()
+        pg.get_by_test_id("kit-empty").wait_for(timeout=10000)
+        pg.get_by_role("button", name="Close", exact=True).first.click()
+    expect(not (proj_zeus / "agents").exists() and not (st.home / "skills").exists(), "deleting the last entry should leave no empty folder")
+
+
+@case("gui", "App loads with Ollama as the only engine: a model dropdown and no engine choice")
 def gui_layout(c):
     pg = c.page
-    pg.goto(c.stack.ui)
-    pg.wait_for_selector("[data-testid=engine-selector]", timeout=30000)
-    pg.get_by_role("button", name="New session").first.click()
-    pg.wait_for_timeout(800)
-    e, m = engine_btn(pg).bounding_box(), model_btn(pg).bounding_box()
-    expect(e and m and e["x"] < m["x"], f"engine dropdown must be left of the model dropdown: {e} {m}")
-    expect("Ollama" in engine_btn(pg).inner_text(), "Ollama is the default engine")
-
-
-@case("gui", "Engine dropdown offers Ollama, llama.cpp, Help me choose and llama.cpp settings")
-def gui_engine_options(c):
-    pg = c.page
-    engine_btn(pg).click()
-    opts = [o.strip() for o in pg.get_by_role("option").all_inner_texts()]
-    pg.keyboard.press("Escape")
-    expect(opts == ["Ollama", "llama.cpp", "Help me choose…", "llama.cpp settings…"], f"unexpected options {opts}")
-
-
-@case("gui", "Help me choose shows the comparison, a recommendation and can switch engine")
-def gui_help(c):
-    pg = c.page
-    pick(pg, "Engine", "Help me choose")
-    pg.wait_for_selector("[data-testid=engine-help]")
-    expect(pg.locator("[data-testid=engine-help] tbody tr").count() >= 8, "comparison table is missing rows")
-    expect("Suggested for this machine" in pg.inner_text("[data-testid=engine-recommendation]"), "no recommendation")
-    pg.get_by_test_id("use-ollama").is_disabled() or None
-    pg.get_by_role("button", name="Close", exact=True).first.click()
+    enter(pg, c.stack.ui)
+    new_chat(pg)
+    expect(model_btn(pg).is_visible(), "the model dropdown should be shown")
+    expect(pg.get_by_role("button", name="Engine").count() == 0, "there is no engine to choose: Zeus-Agent runs its models with Ollama")
+    expect("llama.cpp" not in pg.locator("header").inner_text().lower(), "llama.cpp is not part of Zeus-Agent")
 
 
 @case("gui", "Ollama: choose a model, chat, and the agent creates a file through a tool call")
@@ -79,6 +525,20 @@ def gui_ollama_chat(c):
     expect(f.exists() and "hi from e2e" in f.read_text(), "hello.py was not created by the tool call")
 
 
+@case("gui", "A file the agent created opens in the lazily loaded editor (diff view)")
+def gui_editor_lazy(c):
+    pg = c.page
+    pg.get_by_role("button", name="Files", exact=True).first.click()
+    pg.get_by_role("button", name="hello.py").last.click()          # the file tree entry (the chat card above it also names hello.py)
+    pg.wait_for_selector(".monaco-diff-editor, .monaco-editor", timeout=30000)
+    try:
+        pg.wait_for_function("() => [...document.querySelectorAll('.monaco-diff-editor, .monaco-editor')].some(e => e.innerText.replace(/\\u00a0/g, ' ').includes('hi from e2e'))", timeout=15000)
+    except Exception:
+        raise AssertionError("the editor does not show the file's content")
+    finally:
+        pg.get_by_role("button", name="Close file").click()      # leave the layout as the other cases expect it
+
+
 @case("gui", "Typing / opens the command menu; filtering, arrows and Tab work")
 def gui_slash_menu(c):
     pg = c.page
@@ -86,7 +546,7 @@ def gui_slash_menu(c):
     box.fill("/")
     pg.wait_for_selector("[data-testid=slash-menu]")
     names = pg.locator("[data-testid^=slash-]").evaluate_all("els => els.map(e => e.getAttribute('data-testid'))")
-    for want in ("slash-context", "slash-compact", "slash-memory", "slash-remember", "slash-summary", "slash-engine", "slash-best", "slash-help"):
+    for want in ("slash-context", "slash-compact", "slash-memory", "slash-remember", "slash-summary", "slash-best", "slash-help"):
         expect(want in names, f"{want} missing from the menu: {names}")
     box.fill("/mem")
     expect(pg.locator("[data-testid=slash-memory]").count() == 1 and pg.locator("[data-testid=slash-compact]").count() == 0, "menu does not filter")
@@ -109,8 +569,7 @@ def gui_memory_cross_session(c):
     mem = c.stack.project_dir / ".zeus" / "memory.md"
     expect(mem.exists() and "Tests run with .venv/bin/pytest -q" in mem.read_text(), "memory file was not written")
     expect(mem.stat().st_mode & 0o777 == 0o600, "memory file must be private")
-    pg.get_by_role("button", name="New session").first.click()
-    pg.wait_for_timeout(800)
+    new_chat(pg)
     n = len(c.stack.ollama_requests())
     send(pg, "Say hello")
     pg.get_by_text("Hello from fake ollama").last.wait_for(timeout=30000)
@@ -155,6 +614,10 @@ def gui_memory_dialog(c):
     box.press("Enter")
     pg.wait_for_selector("[data-testid=memory-dialog]")
     ta = pg.get_by_test_id("memory-text")
+    try:                                                                            # the dialog opens first and the note is fetched after: wait for it, do not race it
+        pg.wait_for_function("() => (document.querySelector('[data-testid=memory-text]') || {}).value?.includes('pytest -q')", timeout=10000)
+    except Exception:
+        pass
     expect("pytest -q" in ta.input_value(), "the editor does not show the saved note")
     ta.fill(ta.input_value() + "\n- The UI is React\n")
     pg.get_by_test_id("memory-save").click()
@@ -178,136 +641,6 @@ def gui_command_actions(c):
     box.fill("/frobnicate")
     box.press("Enter")
     pg.get_by_text("Unknown command /frobnicate").first.wait_for()
-
-
-@case("gui", "Switching to llama.cpp lists the GGUF models and chats through llama-server")
-def gui_llama_chat(c):
-    pg = c.page
-    pick(pg, "Engine", "^llama.cpp$")
-    pg.wait_for_timeout(1500)
-    expect("llama.cpp" in engine_btn(pg).inner_text(), "engine did not switch")
-    model_btn(pg).click()
-    names = [o.strip() for o in pg.get_by_role("option").all_inner_texts()]
-    expect(any("e2e-coder-q4_k_m" in n for n in names) and any("e2e-chat-q8_0" in n for n in names), f"GGUF models not listed: {names}")
-    expect(not any("Auto" in n for n in names), "Auto must not be offered for llama.cpp")
-    pg.get_by_role("option", name=re.compile(CODER)).first.click()
-    pg.wait_for_timeout(500)
-    send(pg, "Say hello")
-    pg.get_by_text("Hello from fake llama").first.wait_for(timeout=60000)
-
-
-@case("gui", "llama.cpp lists the models Ollama already downloaded (shared, read only), runs one, and the list can be switched off")
-def gui_llama_ollama(c):
-    pg = c.page
-    st = c.stack
-    before = sorted((str(p), p.stat().st_mtime_ns) for p in st.ollama_store.rglob("*") if p.is_file())
-    pick(pg, "Engine", "llama.cpp settings")
-    pg.wait_for_selector("[data-testid=llama-window]")
-    pg.get_by_test_id("llama-tab-models").click()
-    row = pg.locator("[data-testid='llama-model-ollama/e2e-ollama:1b']")
-    row.wait_for(timeout=20000)
-    expect("from Ollama" in row.inner_text(), f"the Ollama model should say where it comes from: {row.inner_text()!r}")
-    expect(row.get_by_test_id("ollama-note").inner_text().count("ollama rm e2e-ollama:1b") == 1, "the note should tell how to uninstall it in Ollama")
-    expect(pg.locator("[data-testid='uninstall-ollama/e2e-ollama:1b']").count() == 0, "Zeus-Agent must not offer to delete Ollama's model")
-    row.get_by_role("button", name="Use").click()                                    # choose it for this conversation and chat with it
-    pg.wait_for_timeout(1500)
-    expect("ollama/e2e-ollama:1b" in model_btn(pg).inner_text(), f"the model was not selected: {model_btn(pg).inner_text()!r}")
-    pg.keyboard.press("Escape")
-    send(pg, "Say hello from the shared model")
-    pg.get_by_text("Hello from fake llama").last.wait_for(timeout=60000)
-    # the toggle hides and shows the shared models
-    pick(pg, "Engine", "llama.cpp settings")
-    pg.get_by_test_id("llama-tab-engine").click()
-    box = pg.get_by_test_id("ollama-share").locator("input")
-    box.click()                                                                       # the box follows the saved setting, so it flips once the server has confirmed
-    pg.wait_for_function("!document.querySelector(\"[data-testid=ollama-share] input\").checked", timeout=20000)
-    pg.get_by_test_id("llama-tab-models").click()
-    pg.wait_for_function("document.querySelectorAll(\"[data-testid='llama-model-ollama/e2e-ollama:1b']\").length === 0", timeout=20000)
-    pg.get_by_test_id("llama-tab-engine").click()
-    box.click()
-    pg.wait_for_function("document.querySelector(\"[data-testid=ollama-share] input\").checked", timeout=20000)
-    pg.get_by_test_id("llama-tab-models").click()
-    pg.locator("[data-testid='llama-model-ollama/e2e-ollama:1b']").wait_for(timeout=20000)
-    pg.locator(f"[data-testid=llama-model-{CODER}]").get_by_role("button", name="Use").click()          # back to the model the later cases expect
-    pg.wait_for_timeout(1200)
-    pg.keyboard.press("Escape")
-    after = sorted((str(p), p.stat().st_mtime_ns) for p in st.ollama_store.rglob("*") if p.is_file())
-    expect(before == after, "Ollama's store must never be modified")
-
-
-@case("gui", "Download tab: search Hugging Face, see how each file runs here, download the suggested one, then uninstall it")
-def gui_llama_download_uninstall(c):
-    pg = c.page
-    st = c.stack
-    pick(pg, "Engine", "llama.cpp settings")
-    pg.wait_for_selector("[data-testid=llama-window]")
-    pg.get_by_test_id("llama-tab-download").click()
-    pg.wait_for_selector("[data-testid='hf-repo-e2e/tiny-GGUF']", timeout=20000)                      # the most downloaded models are shown at once
-    expect(pg.locator("[data-testid^=hf-repo-]").count() == 2, "both repositories should be listed without a query")
-    pg.get_by_test_id("hf-query").fill("tiny")
-    pg.wait_for_function("document.querySelectorAll('[data-testid^=hf-repo-]').length === 1", timeout=20000)
-    pg.get_by_test_id("hf-repo-e2e/tiny-GGUF").click()
-    pg.wait_for_selector("[data-testid=hf-files]", timeout=20000)
-    files = pg.locator("[data-testid^=hf-file-]")
-    expect(files.count() == 4, f"three single files and the two shards grouped into one split model: {files.count()}")
-    suggested = pg.locator("[data-testid='hf-file-tiny-Q4_K_M.gguf']")
-    expect("suggested" in suggested.inner_text(), f"the Q4_K_M file should be the suggested one: {suggested.inner_text()!r}")
-    for f in ("tiny-Q4_K_M.gguf", "tiny-Q8_0.gguf", "tiny-F16.gguf"):
-        t = pg.locator(f"[data-testid='hf-file-{f}']").inner_text()
-        expect(any(w in t for w in ("Runs on your GPU", "GPU + RAM", "CPU only", "Too large")), f"{f} has no hardware verdict: {t!r}")
-    expect("Too large" in pg.locator("[data-testid='hf-file-tiny-F16.gguf']").inner_text() or "GPU + RAM" in pg.locator("[data-testid='hf-file-tiny-F16.gguf']").inner_text() or "CPU only" in pg.locator("[data-testid='hf-file-tiny-F16.gguf']").inner_text(), "a 90 GB file cannot run fully on a GPU")
-    split = pg.locator("[data-testid='hf-file-tiny.gguf']")
-    expect("split model" in split.inner_text() and pg.locator("[data-testid='hf-download-tiny.gguf']").count() == 0, f"a split model is shown but must not offer a download button: {split.inner_text()!r}")
-    expect("suggested" not in split.inner_text(), "a split model is never suggested")
-    pg.get_by_test_id("hf-download-tiny-Q4_K_M.gguf").click()
-    pg.locator("[data-testid=llama-downloads]:has-text('done')").wait_for(timeout=60000)
-    got = st.data / "models" / "tiny-Q4_K_M.gguf"
-    expect(got.is_file() and got.read_bytes()[:4] == b"GGUF", "the file was not downloaded")
-    # only what was typed was sent to Hugging Face (no cookies, no tokens, nothing about the user or the projects)
-    for r in st.hf_requests():
-        expect(set(r["query"]) <= {"filter", "sort", "direction", "limit", "search", "blobs"}, f"unexpected query sent to Hugging Face: {r}")
-        expect(not r["headers"].get("cookie") and not r["headers"].get("authorization"), f"credentials sent to Hugging Face: {r}")
-        expect("zeus" not in json.dumps(r["query"]).lower() and str(st.project_dir) not in json.dumps(r), f"local information sent to Hugging Face: {r}")
-    # it now shows in the model list as downloaded, with an uninstall button
-    pg.get_by_test_id("llama-tab-models").click()
-    row = pg.locator("[data-testid=llama-model-tiny-Q4_K_M]")
-    row.wait_for(timeout=20000)
-    expect("downloaded" in row.inner_text(), f"a downloaded model should say so: {row.inner_text()!r}")
-    row.get_by_test_id("uninstall-tiny-Q4_K_M").click()
-    confirm = pg.get_by_test_id("uninstall-confirm")
-    confirm.wait_for()
-    expect(str(got) in confirm.inner_text() and "cannot be undone" in confirm.inner_text(), f"the confirmation should name the file: {confirm.inner_text()!r}")
-    confirm.get_by_role("button", name="Cancel").click()
-    expect(got.exists(), "cancel must keep the file")
-    row.get_by_test_id("uninstall-tiny-Q4_K_M").click()
-    pg.get_by_test_id("uninstall-yes").click()
-    pg.wait_for_function("document.querySelectorAll('[data-testid=llama-model-tiny-Q4_K_M]').length === 0", timeout=20000)
-    expect(not got.exists(), "uninstalling must delete the file")
-    expect(st.ollama_blob.exists() and (st.models_dir / "e2e-coder-q4_k_m.gguf").exists(), "other models must be untouched")
-    pg.keyboard.press("Escape")
-
-
-@case("gui", "llama.cpp window: models, per-model settings are saved, Load shows the server running")
-def gui_llama_window(c):
-    pg = c.page
-    pick(pg, "Engine", "llama.cpp settings")
-    pg.wait_for_selector("[data-testid=llama-window]")
-    pg.wait_for_selector(f"[data-testid=llama-model-{CODER}]")
-    expect(pg.locator("[data-testid^=llama-model-]").count() == 3, "expected two GGUF models and the one shared from Ollama")
-    row = pg.locator(f"[data-testid=llama-model-{CODER}]")
-    row.get_by_title("Settings for this model").click()
-    pg.get_by_label("GPU layers").last.fill("7")
-    pg.get_by_role("button", name="Save").last.click()
-    pg.wait_for_timeout(800)
-    saved = c.stack.settings().get("llamacpp", {})
-    cfg = saved if isinstance(saved, dict) else json.loads(saved)
-    expect(cfg.get("models", {}).get(CODER, {}).get("ngl") == "7", f"per-model setting not saved: {cfg}")
-    pg.get_by_test_id("llama-tab-server").click()
-    pg.wait_for_selector("[data-testid=llama-server-status]")
-    pg.get_by_test_id("llama-tab-models").click()
-    row.get_by_role("button", name="Load").click()
-    pg.wait_for_selector(f"[data-testid=llama-model-{CODER}] >> text=loaded", timeout=60000)
-    pg.keyboard.press("Escape")
 
 
 @case("gui", "Models window: Best for your hardware shows this machine, Arena scores per activity and every quantization")
@@ -336,41 +669,11 @@ def gui_arena(c):
     pg.keyboard.press("Escape")
 
 
-@case("gui", "llama.cpp unpacked in Downloads (nothing on PATH) is found and can be chosen, and automatic mode is restorable")
-def gui_llama_found(c):
-    pg = c.page
-    st = c.stack
-    pick(pg, "Engine", "llama.cpp settings")
-    pg.wait_for_selector("[data-testid=llama-window]")
-    pg.get_by_test_id("llama-tab-engine").click()
-    pg.wait_for_selector("[data-testid=llama-found]", timeout=20000)
-    pg.get_by_test_id("llama-rescan").click()
-    pg.wait_for_selector("[data-testid=llama-found-row]", timeout=30000)
-    rows = pg.locator("[data-testid=llama-found-row]").all_inner_texts()
-    mine = [r for r in rows if "Downloads/llama-b99999" in r]
-    expect(len(mine) == 1, f"the program unpacked in Downloads was not found: {rows}")
-    expect("in Downloads" in mine[0] and "CPU only" in mine[0], f"source/GPU line missing: {mine[0]!r}")
-    row = pg.locator("[data-testid=llama-found-row]", has_text="llama-b99999")
-    row.get_by_role("button", name="Use this one").click()
-    pg.wait_for_selector("[data-testid=llama-found-row]:has-text('llama-b99999') >> text=in use", timeout=20000)
-    saved = st.settings().get("llamacpp")
-    saved = json.loads(saved) if isinstance(saved, str) else saved
-    expect(saved["binary"] == str(st.discovered_llama), f"the chosen program was not saved: {saved}")
-    expect(http("GET", f"{st.api}/api/llamacpp")["status"]["binary"] == str(st.discovered_llama), "the backend does not use the chosen program")
-    pg.get_by_test_id("llama-use-auto").click()
-    pg.wait_for_function("document.querySelector('[data-testid=llama-use-auto]') === null", timeout=20000)
-    j = http("GET", f"{st.api}/api/llamacpp")
-    expect(j["binary_auto"] is True and j["status"]["connected"] and j["status"]["binary"], f"automatic mode should find a program: {j['status']}")
-    expect(any(f["path"] == str(st.discovered_llama) for f in j["found"]), "the Downloads program disappeared from the list")
-    http("PUT", f"{st.api}/api/llamacpp/config", {"binary": str(BACKEND / "tests" / "fixtures" / "fake_llama_server.py")})        # later cases use the fake server again
-    pg.keyboard.press("Escape")
-
-
 @case("gui", "The GUI records where you are in ~/.zeus/state.json")
 def gui_state(c):
     st = c.stack.state()
     expect(st.get("client") == "gui", f"client should be gui: {st}")
-    expect(st.get("engine") == "llamacpp" and st.get("model") == CODER, f"engine/model not recorded: {st}")
+    expect(st.get("model") == "fake-coder:1b" and "engine" not in st, f"the model should be recorded (there is no engine to record): {st}")
     expect(st.get("project", {}).get("path") == str(c.stack.project_dir), "project not recorded")
     expect(st.get("session", {}).get("id"), "session not recorded")
     expect((c.stack.home / "state.json").stat().st_mode & 0o777 == 0o600, "state.json must be private (0600)")
@@ -378,57 +681,42 @@ def gui_state(c):
 
 
 # ------------------------------------------------------------------ CLI
-@case("cli", "zeus --cli --help lists --continue and --engine; --version works")
+@case("cli", "zeus --cli --help lists --continue and no --engine; --version works")
 def cli_help(c):
     run = lambda *a: subprocess.run([backend_python(), "-m", "app.cli", *a], cwd=BACKEND, env=c.stack.env, capture_output=True, text=True, timeout=60)  # noqa: E731
     h = run("--help")
-    expect(h.returncode == 0 and "--continue" in h.stdout and "--engine" in h.stdout, h.stdout + h.stderr)
+    expect(h.returncode == 0 and "--continue" in h.stdout and "--engine" not in h.stdout and "llama.cpp" not in h.stdout.lower(), h.stdout + h.stderr)
     v = run("--version")
     expect("Zeus-Agent" in v.stdout + v.stderr, "no version output")
 
 
-@case("cli", "--continue resumes the GUI conversation: engine, model and history")
+@case("cli", "--continue resumes the GUI conversation: model and history")
 def cli_continue(c):
     if c.stack.state().get("client") != "gui":
         raise Skip("needs the GUI cases to have run first (they create the conversation that is resumed)")
     t = c.term = Term(c.stack, ["--continue"])
     expect(t.wait_for("resumed", 40), "no 'resumed' line:\n" + t.screen())
     s = t.screen(6000)
-    expect("from the desktop app" in s and "llama.cpp" in s and CODER in s, "resume line is missing the GUI's engine/model:\n" + s)
-    expect("Hello from fake llama" in s, "the GUI conversation was not replayed:\n" + s)
-    expect("powered by llama.cpp" in s, "banner should name the engine")
+    expect("from the desktop app" in s and "fake-coder:1b" in s, "resume line is missing the GUI's model:\n" + s)
+    expect("Hello from fake ollama" in s, "the GUI conversation was not replayed:\n" + s)
+    expect("powered by Ollama" in s, "banner should name Ollama")
 
 
-@case("cli", "The resumed conversation continues on llama.cpp")
+@case("cli", "The resumed conversation continues with the same model")
 def cli_continue_chat(c):
     if c.term is None:
         raise Skip("needs the resumed conversation")
     t = c.term
     t.buf = ""
     t.send("Say hello again")
-    expect(t.wait_for("Hello from fake llama", 60), "no answer from llama.cpp:\n" + t.screen())
-
-
-@case("cli", "/engine shows both engines and the current one")
-def cli_engine_menu(c):
-    if c.term is None:
-        raise Skip("needs the resumed conversation")
-    t = c.term
-    t.buf = ""
-    t.send("/engine")
-    if not t.wait_for("✓ current", 6):
-        t.send("")                                   # the first Enter may only accept the slash-menu suggestion
-    expect(t.wait_for("✓ current", 20) and t.wait_for("Help me choose", 5), "the /engine menu did not open:\n" + t.screen())
-    s = t.buf                                            # the menu is drawn once and then scrolls: look at everything received since /engine
-    expect("Ollama" in s and "llama.cpp" in s and "✓ current" in s, t.screen())
-    t.send("\x1b", enter=False)
-    t.pump(1)
+    expect(t.wait_for("Hello from fake ollama", 60), "no answer from Ollama:\n" + t.screen())
+    t.pump(1.5)
     t.close()
 
 
-@case("cli", "--engine ollama starts a new conversation on Ollama and answers")
+@case("cli", "A new terminal conversation starts on the chosen model and answers")
 def cli_ollama(c):
-    t = c.term = Term(c.stack, ["--engine", "ollama", "--model", "fake-coder:1b", str(c.stack.project_dir)])
+    t = c.term = Term(c.stack, ["--model", "fake-coder:1b", str(c.stack.project_dir)])
     expect(t.wait_for("Ask Zeus-Agent", 40), "prompt never appeared:\n" + t.screen())
     t.buf = ""
     t.send("Say hello")
@@ -436,12 +724,12 @@ def cli_ollama(c):
     t.pump(1.5)
     t.close()
     st = c.stack.state()
-    expect(st.get("client") == "cli" and st.get("engine") == "ollama", f"the terminal must record its own state: {st}")
+    expect(st.get("client") == "cli" and st.get("model") == "fake-coder:1b", f"the terminal must record its own state: {st}")
 
 
 @case("cli", "/best coding ranks models by Arena votes and judges them against this machine")
 def cli_best(c):
-    t = c.term = Term(c.stack, ["--engine", "ollama", "--model", "fake-coder:1b", str(c.stack.project_dir)])
+    t = c.term = Term(c.stack, ["--model", "fake-coder:1b", str(c.stack.project_dir)])
     expect(t.wait_for("Ask Zeus-Agent", 40), "prompt never appeared:\n" + t.screen())
     t.buf = ""
     t.send("/best coding all")
@@ -453,7 +741,7 @@ def cli_best(c):
 
 @case("cli", "/remember, /memory, /context and /compact work in the terminal and share the project memory with the GUI")
 def cli_memory(c):
-    t = c.term = Term(c.stack, ["--engine", "ollama", "--model", "fake-coder:1b", str(c.stack.project_dir)])
+    t = c.term = Term(c.stack, ["--model", "fake-coder:1b", str(c.stack.project_dir)])
     expect(t.wait_for("Ask Zeus-Agent", 40), "prompt never appeared:\n" + t.screen())
     t.buf = ""
     t.send("/memory")                                            # the GUI cases saved a note: the terminal sees the same file
@@ -476,12 +764,12 @@ def cli_memory(c):
     expect("The CLI can write memory too" in sent and "Tests run with .venv/bin/pytest -q" in sent, "the model did not receive the shared project memory")
 
 
-@case("cli", "--print runs one prompt non-interactively on the saved engine")
+@case("cli", "--print runs one prompt non-interactively")
 def cli_print(c):
-    r = subprocess.run([backend_python(), "-m", "app.cli", "--engine", "llamacpp", "--model", CODER, "-p", "Say hello", str(c.stack.project_dir)],
+    r = subprocess.run([backend_python(), "-m", "app.cli", "--model", "fake-coder:1b", "-p", "Say hello", str(c.stack.project_dir)],
                        cwd=BACKEND, env=c.stack.env, capture_output=True, text=True, timeout=120)
     out = strip_ansi(r.stdout + r.stderr)
-    expect(r.returncode == 0 and "Hello from fake llama" in out, f"exit {r.returncode}:\n{out[-1500:]}")
+    expect(r.returncode == 0 and "Hello from fake ollama" in out, f"exit {r.returncode}:\n{out[-1500:]}")
 
 
 # ------------------------------------------------------------------ hand-over
@@ -499,8 +787,7 @@ def handover(c):
 def gui_reset(c):
     pg = c.page
     st = c.stack
-    pg.goto(st.ui)
-    pg.wait_for_selector("[data-testid=engine-selector]", timeout=30000)
+    enter(pg, st.ui)
     expect((st.project_dir / ".zeus").exists() and (st.home / "state.json").exists(), "the earlier cases should have left Zeus-Agent data behind")
     (st.project_dir / "mine.txt").write_text("my own file")
     box = pg.locator("textarea").first
@@ -509,9 +796,9 @@ def gui_reset(c):
     pg.wait_for_selector("[data-testid=reset-dialog]", timeout=20000)
     pg.wait_for_selector("[data-testid=reset-item-conversations]", timeout=20000)
     ids = pg.locator("[data-testid^=reset-item-]").evaluate_all("els => els.map(e => e.getAttribute('data-testid').replace('reset-item-', ''))")
-    expect(ids == ["conversations", "project_data", "home", "logs", "models"], f"unexpected items: {ids}")
+    expect(ids == ["conversations", "project_data", "home", "logs"], f"unexpected items: {ids}")
     checked = pg.locator("[data-testid^=reset-item-] input[type=checkbox]").evaluate_all("els => els.map(e => e.checked)")
-    expect(checked == [True, True, True, True, False], f"defaults wrong (downloaded models must not be selected): {checked}")
+    expect(checked == [True, True, True, True], f"every item is chosen by default: {checked}")
     expect("Never touched" in pg.inner_text("[data-testid=reset-keeps]") and "Ollama" in pg.inner_text("[data-testid=reset-keeps]"), "what is kept is not listed")
     run = pg.get_by_test_id("reset-run")
     expect(run.is_disabled(), "the button must be disabled before the confirmation word is typed")
@@ -524,18 +811,26 @@ def gui_reset(c):
     expect((st.project_dir / ".zeus").exists(), "opening and confirming the dialog must not remove anything by itself")
     run.click()
     pg.wait_for_selector("[data-testid=reset-done]", timeout=30000)
-    pg.wait_for_selector("[data-testid=engine-selector]", timeout=30000)          # the page reloads itself
+    pg.wait_for_selector("[data-testid=welcome]", timeout=30000)                    # the page reloads itself, onto the start page
     expect(http("GET", f"{st.api}/api/projects") == [], "projects should be gone")
     expect(not (st.project_dir / ".zeus").exists() and not (st.home / "state.json").exists(), "history and the state pointer should be gone")
     expect((st.project_dir / "mine.txt").read_text() == "my own file", "a project's own files must never be touched")
-    expect((st.models_dir / "e2e-coder-q4_k_m.gguf").exists(), "models the user keeps in their own folder must never be touched")
     expect(http("GET", f"{st.api}/api/settings")["default_model"] in (None, ""), "settings should be back to defaults")
-    pg.get_by_text("Open an existing folder").first.wait_for(timeout=20000)                # the app looks like a first run
-    # a model can be chosen before any project exists: it is remembered, announced, and the dropdown shows it (this used to do nothing, silently)
-    pick(pg, "Model", "fake-coder")
-    pg.get_by_text("will be used for your first conversation").first.wait_for(timeout=10000)
-    expect("fake-coder" in model_btn(pg).inner_text(), f"the chosen model should show in the dropdown: {model_btn(pg).inner_text()!r}")
-    expect(http("GET", f"{st.api}/api/sessions") == [], "choosing a model without a project must not create a conversation")
+    pg.get_by_test_id("welcome-empty").wait_for(timeout=20000)                      # the app looks like a first run: no recent projects
+    expect(pg.get_by_test_id("recent-project").count() == 0, "no project should be listed after a reset")
     p = http("POST", f"{st.api}/api/projects", {"path": str(st.project_dir)})
     expect(p["id"] == 1, f"a reset installation numbers from 1 again: {p}")
+    pg.reload()
+    pg.get_by_test_id("recent-project").first.wait_for(timeout=20000)               # and the folder shows up in Recent again
+    # a new project asks for its model settings right away, then starts its first conversation with them
+    pg.get_by_test_id("welcome-new-project").click()
+    pg.get_by_label("Project name").fill("fresh")
+    pg.get_by_role("button", name="Create project").click()
+    pg.wait_for_selector("[data-testid=chat-setup]", timeout=20000)
+    pick(pg, "Chat model", "fake-coder")
+    pg.get_by_test_id("chat-setup-start").click()
+    pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+    made = [x for x in http("GET", f"{st.api}/api/sessions") if x["model"] == "fake-coder:1b"]
+    fresh = [x for x in http("GET", f"{st.api}/api/projects") if x["name"] == "fresh"]
+    expect(len(made) == 1 and len(fresh) == 1 and made[0]["project_id"] == fresh[0]["id"] and Path(fresh[0]["path"]).is_dir(), f"the new project should hold its first conversation with the chosen model: {made} {fresh}")
     expect(not c.page_errors, f"JavaScript errors: {c.page_errors}")

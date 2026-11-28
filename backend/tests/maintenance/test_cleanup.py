@@ -17,7 +17,6 @@ def build_home(tmp_path):
     z, data = home / ".zeus", home / ".local/share/zeus"
     z.mkdir(parents=True)
     (data / "shims").mkdir(parents=True)
-    (data / "models").mkdir()
     proj1, proj2 = tmp_path / "work/proj1", tmp_path / "work/proj2"
     for p in (proj1, proj2):
         (p / "src").mkdir(parents=True)
@@ -36,11 +35,9 @@ def build_home(tmp_path):
     con.execute("INSERT INTO projects(name,path) VALUES('proj2', ?)", (str(proj2),))
     con.commit()
     con.close()
-    for n in ("zeus.log", "cli-backend.log", "llama-server.log", "cli_history"):
+    for n in ("zeus.log", "cli-backend.log", "cli_history"):
         (data / n).write_text("log\n")
     (data / "shims/python").symlink_to(PY3)
-    (data / "models/m.gguf").write_bytes(b"G" * 5000)
-    (data / "models/m2.gguf.part").write_bytes(b"P" * 100)
     for d in (".local/share/ai.zeus.desktop/localstorage", ".cache/ai.zeus.desktop/WebKitCache", ".config/ai.zeus.desktop"):
         (home / d).mkdir(parents=True)
         (home / d / "f").write_text("x")
@@ -52,7 +49,7 @@ def build_home(tmp_path):
     (home / ".local/share/other-app").mkdir()
     (home / ".local/share/other-app/data").write_text("other")
     (home / "Documents").mkdir()
-    (home / "Documents/own.gguf").write_bytes(b"mine")
+    (home / "Documents/own.txt").write_bytes(b"mine")
     return home, proj1, proj2
 
 
@@ -68,7 +65,7 @@ def run_main(home, *args, env=None, capsys=None):
     return rc, out
 
 
-def test_remove_cleans_the_home_locations_but_keeps_models_and_everything_inside_projects(tmp_path, capsys):
+def test_remove_cleans_the_home_locations_but_keeps_everything_inside_projects(tmp_path, capsys):
     home, proj1, proj2 = build_home(tmp_path)
     rc, out = run_main(home, capsys=capsys)
     assert rc == 0
@@ -78,36 +75,30 @@ def test_remove_cleans_the_home_locations_but_keeps_models_and_everything_inside
         assert (proj / ".zeus/memory.md").read_text() == "- uses FastAPI\n" and (proj / ".zeus/sessions/abc.json").exists()      # project data stays with the project
         assert (proj / ".zeus/project.json").exists() and (proj / ".zeus/README.md").exists() and (proj / ".zeus/.gitignore").exists()
         assert (proj / "src/main.py").read_text() == "print('mine')\n" and (proj / "README.md").read_text() == "# mine\n"
-    assert (home / ".local/share/zeus/models/m.gguf").exists()                              # downloaded models: kept by apt remove
-    assert "removed the Zeus-Agent settings" in out.out and "kept the models" in out.out and "apt purge zeus" in out.out and str(home / ".local/share/zeus/models") in out.out
+    assert "removed the Zeus-Agent settings" in out.out
 
 
-def test_purge_also_removes_the_downloaded_models_and_then_the_empty_folders(tmp_path, capsys):
+def test_the_empty_zeus_folders_are_removed_too(tmp_path, capsys):
     home, *_ = build_home(tmp_path)
-    (home / ".local/share/zeus/models/notes.txt").write_text("not a model")
-    run_main(home, "--models", capsys=capsys)
-    assert not (home / ".local/share/zeus/models/m.gguf").exists() and not (home / ".local/share/zeus/models/m2.gguf.part").exists()
-    assert (home / ".local/share/zeus/models/notes.txt").exists()                          # unknown files stay (so does their folder)
-    (home / ".local/share/zeus/models/notes.txt").unlink()
-    run_main(home, "--models", capsys=capsys)
+    run_main(home, capsys=capsys)
     assert not (home / ".local/share/zeus").exists() and not (home / ".zeus").exists()
 
 
 def test_everything_that_is_not_zeus_agents_survives(tmp_path, capsys):
     home, *_ = build_home(tmp_path)
-    run_main(home, "--models", capsys=capsys)
+    run_main(home, capsys=capsys)
     assert (home / ".ollama/models/blobs/sha256-keep").read_bytes() == b"O" * 100          # Ollama's store
     assert (home / ".cache/huggingface/hub/keep.txt").exists() and (home / ".local/share/other-app/data").read_text() == "other"
-    assert (home / "Documents/own.gguf").read_bytes() == b"mine"                            # a model in the user's own folder
+    assert (home / "Documents/own.txt").read_bytes() == b"mine"                            # a file of the user's own
 
 
 def test_files_of_the_user_next_to_zeus_agents_are_kept(tmp_path, capsys):
     home, proj1, _ = build_home(tmp_path)
     (home / ".zeus/extra.txt").write_text("mine")
-    (home / ".local/share/zeus/llama.cpp").mkdir()
-    (home / ".local/share/zeus/llama.cpp/llama-server").write_text("a program the user put here")
+    (home / ".local/share/zeus/tools").mkdir()
+    (home / ".local/share/zeus/tools/my-script").write_text("a program the user put here")
     run_main(home, capsys=capsys)
-    assert (home / ".zeus/extra.txt").exists() and (home / ".local/share/zeus/llama.cpp/llama-server").exists()
+    assert (home / ".zeus/extra.txt").exists() and (home / ".local/share/zeus/tools/my-script").exists()
     assert not (home / ".zeus/settings.json").exists()
 
 
@@ -173,9 +164,9 @@ def test_paths_written_in_the_data_files_are_never_used_to_delete_anything(tmp_p
     s["projects"] += [{"path": str(target)}, {"path": "/"}, {"path": str(home)}, {"path": str(tmp_path)}, {"path": "../../etc"}]
     (home / ".zeus/settings.json").write_text(json.dumps(s))
     before = {str(p) for p in (tmp_path / "work").rglob("*")}
-    run_main(home, "--models", capsys=capsys)
+    run_main(home, capsys=capsys)
     assert {str(p) for p in (tmp_path / "work").rglob("*")} == before
-    assert (home / "Documents/own.gguf").exists() and (home / ".ollama/models/blobs/sha256-keep").exists()
+    assert (home / "Documents/own.txt").exists() and (home / ".ollama/models/blobs/sha256-keep").exists()
 
 
 def test_a_broken_database_or_settings_file_does_not_stop_the_cleanup(tmp_path, capsys):

@@ -7,6 +7,7 @@ import { cn, fmtBytes } from "../../lib/utils";
 import { fmtGb, placement, PLACEMENT_LABEL } from "../../lib/modelFit";
 import { catalogFamily } from "../../lib/modelGroups";
 import type { Catalog, CatalogModel, DownloadRow, Fit, Overview } from "../../services/types";
+import { useNoun } from "../../lib/words";
 
 export const FIT: Record<Fit, { text: string; cls: string; hint: string }> = {
   best: { text: "Best for Zeus-Agent", cls: "bg-accent text-accent-foreground", hint: "Strong coding / agent model with native tool calling." },
@@ -86,6 +87,7 @@ export function UninstallButton({ name, size }: { name: string; size?: number })
 /* ---------------------------------------------------------------- installed */
 export function Installed({ ov, catalog }: { ov: Overview; catalog: Catalog | null }) {
   const { unloadModel, setModel, session, project } = useApp();
+  const noun = useNoun();
   const loaded = new Map(ov.loaded.map((l) => [norm(l.name), l]));
   if (!ov.installed.length) return null;
   return (
@@ -106,7 +108,7 @@ export function Installed({ ov, catalog }: { ov: Overview; catalog: Catalog | nu
               </div>
               {l && <Button size="sm" variant="outline" title="Free this model's memory now" onClick={() => void unloadModel(m.name)}><PowerOff size={11} /> Unload</Button>}
               <Button size="sm" variant="secondary" disabled={!project || notChat || session?.model === m.name}
-                title={!project ? "Open a project first" : notChat ? "Embedding model: cannot chat" : "Use this model for the current session"} onClick={() => void setModel(m.name)}>Use</Button>
+                title={!project ? "Open a project first" : notChat ? "Embedding model: cannot chat" : `Use this model for the current ${noun}`} onClick={() => void setModel(m.name)}>Use</Button>
               <UninstallButton name={m.name} size={m.size} />
             </div>);
         })}

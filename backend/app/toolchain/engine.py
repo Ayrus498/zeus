@@ -45,12 +45,15 @@ TOOL_SCHEMAS = [
     {"name": "git_diff", "description": "Show git diff of uncommitted changes, optionally for one path.",
      "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": []}},
 ]
-SCHEMA_BY_NAME = {t["name"]: t for t in TOOL_SCHEMAS}
+# Offered to the model only when the project or user has skills (see ollama_tools); the executor and the parser know it always.
+SKILL_TOOL = {"name": "use_skill", "description": "Load the full instructions of one of the listed skills. Call it before the work when the task matches a skill, then follow what it says.",
+              "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "The skill's name, as listed"}}, "required": ["name"]}}
+SCHEMA_BY_NAME = {t["name"]: t for t in [*TOOL_SCHEMAS, SKILL_TOOL]}
 TYPES = {"string": str, "boolean": bool, "integer": int, "number": (int, float)}
 
 
-def ollama_tools() -> list[dict]:
-    return [{"type": "function", "function": t} for t in TOOL_SCHEMAS]
+def ollama_tools(skills: bool = False) -> list[dict]:
+    return [{"type": "function", "function": t} for t in ([*TOOL_SCHEMAS, SKILL_TOOL] if skills else TOOL_SCHEMAS)]
 
 
 def validate_args(name: str, args) -> dict:
@@ -90,6 +93,8 @@ class ToolContext:
     runner: Runner
     emit: Emit
     request: Requester | None
+    skills: Callable[[], list[dict]] | None = None                       # the skills available to this chat right now (see workspace/agentkit.py)
+    workspace: Callable[[str, dict], Awaitable[bool]] | None = None    # chats without a folder: asks the user for one (True = chosen, ctx.project now points at it)
 
 
 def _resolve_write(root, path):
@@ -110,6 +115,9 @@ class ToolEngine:
             clean = validate_args(name, args)
         except ValueError as e:
             return {"ok": False, "output": f"Invalid tool call: {e}"}
+        if ctx.project.get("scratch") and name != "use_skill":           # no folder yet: every tool needs one, so ask before doing anything
+            if not ctx.workspace or not await ctx.workspace(name, clean):
+                return {"ok": False, "output": "Permission denied: no project folder was chosen, so nothing was done. Tell the user you need a folder to work in."}
         try:
             return await getattr(self, f"t_{name}")(ctx, **clean)
         except PathViolation as e:
@@ -130,6 +138,15 @@ class ToolEngine:
     def _record_change(self, ctx, rel, op, before, after):
         ctx.db.x("INSERT INTO file_changes(session_id,project_id,path,op,before,after,created) VALUES(?,?,?,?,?,?,?)",
                  (ctx.session_id, ctx.project["id"], rel, op, before, after, now()))
+
+    async def t_use_skill(self, ctx, name):
+        found = ctx.skills() if ctx.skills else []
+        want = (name or "").strip().lower().lstrip("/")
+        sk = next((x for x in found if want in (x["slug"], x["name"].lower())), None)
+        if not sk:
+            have = ", ".join(x["slug"] for x in found) or "none"
+            return {"ok": False, "output": f"No skill named '{name}'. Available skills: {have}."}
+        return {"ok": True, "output": f"Skill {sk['name']}:\n\n{sk['instructions']}"}
 
     # ---- read-only tools (action 'read' is permitted by every mode)
     async def t_list_files(self, ctx, path=".", recursive=False):

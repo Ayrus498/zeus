@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """A stand-in for Ollama used by the end-to-end suite: the endpoints Zeus-Agent calls, with scripted answers (no model, no GPU).
 
-Chosen by the last user message: "CREATE" streams a create_file tool call (hello.py), anything else streams "Hello from fake ollama".
+Chosen by the last user message: "CREATE" streams a create_file tool call (hello.py), "LINK <address>" answers with a Markdown link to it, anything else streams "Hello from fake ollama".
 After a tool result it answers "Done." Usage: fake_ollama.py PORT
 """
 import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "fake-coder:1b"
-TAGS = {"models": [{"name": MODEL, "size": 800_000_000, "modified_at": "2026-01-01T00:00:00Z",
-                    "details": {"family": "qwen2", "parameter_size": "1B", "quantization_level": "Q4_K_M"}}]}
+SLOW = "fake-slow:1b"                                          # takes FAKE_OLLAMA_SLOW_LOAD seconds (default 2) to load, like a big model
+DETAILS = {"family": "qwen2", "parameter_size": "1B", "quantization_level": "Q4_K_M"}
+TAGS = {"models": [{"name": n, "size": 800_000_000, "modified_at": "2026-01-01T00:00:00Z", "details": DETAILS} for n in (MODEL, SLOW)]}
+LOADED: dict[str, int] = {}                                     # what is "in memory" (name -> num_ctx), served by /api/ps
+LOCK = threading.Lock()
 SHOW = {"model_info": {"general.architecture": "qwen2", "qwen2.context_length": 32768, "qwen2.block_count": 24, "qwen2.attention.head_count": 14,
                        "qwen2.attention.head_count_kv": 2, "qwen2.embedding_length": 896, "qwen2.attention.key_length": 64},
         "capabilities": ["completion", "tools"], "template": "{{ .Prompt }}", "parameters": "", "details": TAGS["models"][0]["details"]}
@@ -36,13 +40,31 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/tags":
             return self._json(TAGS)
         if self.path == "/api/ps":
-            return self._json({"models": []})
+            with LOCK:
+                return self._json({"models": [{"name": n, "model": n, "size": 800_000_000, "size_vram": 800_000_000 if n != SLOW else 400_000_000,
+                                               "expires_at": "2099-01-01T00:00:00Z", "context_length": c} for n, c in LOADED.items()]})
         self._json({"error": "not found"}, 404)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if self.path == "/api/show":
             return self._json(SHOW)
+        if self.path == "/api/generate":                              # load (empty prompt) or unload (keep_alive 0), as Ollama does
+            name = body.get("model", "")
+            if name not in (MODEL, SLOW):
+                return self._json({"error": f"model '{name}' not found"}, 404)
+            unload = body.get("keep_alive") == 0
+            if not unload:
+                time.sleep(float(os.environ.get("FAKE_OLLAMA_SLOW_LOAD", "2")) if name == SLOW else 0.0)
+            with LOCK:
+                if unload:
+                    LOADED.pop(name, None)
+                else:
+                    LOADED[name] = (body.get("options") or {}).get("num_ctx") or 4096
+            if os.environ.get("FAKE_OLLAMA_EVENTS"):
+                with open(os.environ["FAKE_OLLAMA_EVENTS"], "a") as f:
+                    f.write(json.dumps({"op": "unload" if unload else "load", "model": name, "num_ctx": (body.get("options") or {}).get("num_ctx")}) + "\n")
+            return self._json({"model": name, "done": True, **({"done_reason": "unload"} if unload else {})})
         if self.path != "/api/chat":
             return self._json({"error": "not found"}, 404)
         msgs = body.get("messages", [])
@@ -56,6 +78,9 @@ class H(BaseHTTPRequestHandler):
         out = lambda o: (self.wfile.write(json.dumps(o).encode() + b"\n"), self.wfile.flush())  # noqa: E731
         if msgs and msgs[-1]["role"] == "tool":
             out({"message": {"role": "assistant", "content": "Done."}, "done": False})
+        elif last.startswith("LINK "):                               # an answer that contains a link, for the Browser tool's case
+            for t in ("See ", f"[the page]({last[5:].strip()})", " for details"):
+                out({"message": {"role": "assistant", "content": t}, "done": False})
         elif "CREATE" in last and body.get("tools"):
             out({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "create_file", "arguments": {
                 "path": "hello.py", "content": "print('hi from e2e')\n", "reason": "e2e"}}}]}, "done": False})

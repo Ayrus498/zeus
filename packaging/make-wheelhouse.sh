@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Download the backend's Python dependencies as wheels into packaging/wheelhouse so the .deb can install
+# Download the backend's Python dependencies as wheels into build/wheelhouse so the .deb can install
 # them offline (no PyPI access at install time). Re-runs only when requirements or the Python version change.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="$ROOT/packaging/wheelhouse"
+OUT="$ROOT/build/wheelhouse"
 REQ="$ROOT/backend/requirements.txt"
 TAG="$(python3 -c 'import sys,platform;print(f"cp{sys.version_info.major}{sys.version_info.minor}-{platform.machine()}")')"
 STAMP="$(sha256sum "$REQ" | cut -d' ' -f1)-$TAG"

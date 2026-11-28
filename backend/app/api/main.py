@@ -9,9 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..core import config
 from .context import ApiContext
-from .routes import auto, benchmarks, documents, engines, live, maintenance, memory, ollama, sessions, system, workspace
+from .routes import agentkit, auto, benchmarks, browser, documents, live, maintenance, memory, models, ollama, sessions, system, usage, workspace
 
-ROUTERS = (system, ollama, auto, benchmarks, engines, workspace, sessions, memory, documents, maintenance, live)
+ROUTERS = (system, ollama, auto, benchmarks, models, workspace, sessions, memory, documents, maintenance, agentkit, live, browser, usage)
 
 
 def create_app(db_path=None) -> FastAPI:
@@ -23,7 +23,6 @@ def create_app(db_path=None) -> FastAPI:
     async def _flush_zeus_files():
         ctx.zfiles.flush()
         ctx.zfiles.write_home()
-        await ctx.llama.shutdown()                                     # never leave a llama-server behind
 
     for feature in ROUTERS:
         app.include_router(feature.router(ctx))

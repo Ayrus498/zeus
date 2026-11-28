@@ -72,6 +72,16 @@ if [ -n "$MISSING" ]; then
   exit 1
 fi
 
+# The test gates need the backend venv (make setup). Without it the build stops, unless ZEUS_ALLOW_NO_TESTS=1 says to ship untested.
+if [ ! -x backend/.venv/bin/python ]; then
+  if [ "${ZEUS_ALLOW_NO_TESTS:-}" = "1" ]; then
+    echo "WARNING: backend/.venv is missing, so the backend and end-to-end tests are SKIPPED (ZEUS_ALLOW_NO_TESTS=1)." >&2
+  else
+    echo "backend/.venv is missing: the backend and end-to-end tests cannot run. Run 'make setup' first (or set ZEUS_ALLOW_NO_TESTS=1 to build untested)." >&2
+    exit 1
+  fi
+fi
+
 # Backend tests must pass before packaging.
 if [ -x backend/.venv/bin/python ]; then
   (cd backend && .venv/bin/python -m pytest -q)

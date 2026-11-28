@@ -1,12 +1,17 @@
 export type Mode = "read_only" | "approval" | "trusted" | "custom";
 export type Policy = "allow" | "ask" | "deny";
-export interface Project { id: number; name: string; path: string; last_opened: number; permission_mode: Mode; custom_permissions: string; exists?: boolean; readable?: boolean; writable?: boolean; is_git?: boolean }
-export interface Session { id: number; project_id: number; title: string; model: string | null; num_ctx: number | null; created: number; updated: number; input_tokens: number; output_tokens: number; last_model?: string | null; engine?: EngineId | null }
+export interface Project { id: number; name: string; path: string; last_opened: number; permission_mode: Mode; custom_permissions: string; exists?: boolean; readable?: boolean; writable?: boolean; is_git?: boolean; scratch?: boolean }
+export interface Session { id: number; project_id: number; title: string; model: string | null; num_ctx: number | null; created: number; updated: number; input_tokens: number; output_tokens: number; last_model?: string | null; agent?: string | null }
 export interface ModelInfo { name: string; size: number; family?: string; parameter_size?: string; quantization?: string; path?: string; context_length?: number | null; tools?: boolean; thinking?: boolean; embedding?: boolean; managed?: boolean }
 export interface ModelMeta { name: string; context_length: number | null; size: number; tools_supported: boolean | null; capabilities: string[];
   context_check?: { warning: string | null; kv_bytes: number | null; needed_bytes?: number; estimate: boolean } }
 export interface TreeNode { name: string; path: string; is_dir: boolean; symlink: boolean }
 export interface OllamaStatus { connected: boolean; version?: string; endpoint: string; error?: string; loaded?: string[] }
+/** An agent (persona for a chat) or a skill (instructions the agent can load), saved as a Markdown file in <project>/.zeus or ~/.zeus. */
+export interface KitItem { kind: "agent" | "skill"; slug: string; name: string; description: string; scope: "project" | "user"; model: string | null; tools: string[]; instructions: string; path: string }
+export interface Kit { agents: KitItem[]; skills: KitItem[]; project: boolean }
+/** The agent needs a project folder (the chat has none yet) and asks for one in the chat. */
+export interface WorkspaceRequest { id: string; tool: string; target: string; home: string; session_id: number }
 export interface PermissionRequest { id: string; agent: string; project: string; action: string; target: string; reason: string; detail: { diff?: string; content?: string; cwd?: string }; session_id: number }
 export interface ChangeEntry { path: string; status: "created" | "modified" | "deleted" }
 export interface Execution { id: number; command: string; started: number; exit_code: number | null; status: string; output: string }
@@ -89,40 +94,19 @@ export interface MissionState {
 export interface MissionRow { id: number; name: string; title: string; objective: string; criteria: MissionCriterion[]; status: MissionStatus; round: number; max_rounds: number; plan: Record<string, unknown>; log: Array<{ feedback?: string }> }
 export interface Attachment { name: string; content: string; size: number; source?: string; truncated?: boolean; omitted?: number }
 export interface ConvertResult { name: string; source: string; markdown: string; title: string | null; chars: number; truncated: boolean; omitted_chars: number; converter: string }
-export interface ConvertFormats { installed: boolean; version: string | null; max_bytes: number; formats: Array<{ ext: string; label: string; needs_markitdown: boolean }> }
+export interface ConvertFormats { installed: boolean; version: string | null; max_bytes: number; install_mb?: number; formats: Array<{ ext: string; label: string; needs_markitdown: boolean }> }
 
-/** The engines that can run models (see backend/app/providers/engines.py). */
-export type EngineId = "ollama" | "llamacpp";
-export interface LlamaServer { running: boolean; starting: string | null; model: string | null; path: string | null; port: number | null; pid: number | null; ctx: number | null; uptime: number | null; busy: number }
-export interface GpuDevice { id: string; name: string; memory_mib: number; free_mib: number | null }
-export interface Engine {
-  id: EngineId; label: string; available: boolean; version?: string | null; endpoint?: string | null; binary?: string | null; error?: string | null;
-  models: number; last_model?: string | null; devices?: GpuDevice[]; server?: LlamaServer;
-}
-export interface EngineHelp { rows: { topic: string; ollama: string; llamacpp: string }[]; when: Record<EngineId, string[]>; install: string[] }
-export interface EnginesInfo {
-  default: EngineId; engines: Engine[]; recommendation: { engine: EngineId; reason: string }; help: EngineHelp;
-  hardware: { gpu: { total: number; free: number; name: string } | null; ram_available: number | null };
-}
-export interface LlamaSettings { ctx: number; ngl: string; threads: number; flash_attn: string; cache_type_k: string; cache_type_v: string; batch: number; ubatch: number; extra_args: string }
-export interface LlamaConfig { binary: string; models_dirs: string[]; ollama_models: boolean; defaults: LlamaSettings; models: Record<string, Partial<LlamaSettings>>; last_model: string }
-export interface LlamaModel {
-  name: string; path: string; size: number; modified: string | null; family: string | null; parameter_size: string | null; quantization: string | null;
-  context_length: number | null; tools: boolean; thinking: boolean; embedding: boolean; managed: boolean;
-  source: ModelSource; removable: { kind: ModelSource; files: string[]; bytes: number } | null; ollama_name?: string; also?: string[]; projector?: boolean;
-}
-export type ModelSource = "managed" | "hf_cache" | "llama_cache" | "folder" | "ollama";
-export interface LlamaFound { path: string; source: string; version: string | null; build: number | null; devices: string[]; gpu: boolean; auto: boolean }
-export interface LlamaOverview {
-  found: LlamaFound[]; binary_auto: boolean; binary_problem: string | null;
-  config: LlamaConfig; server: LlamaServer; error: string | null; models: LlamaModel[]; folders: string[]; managed_dir: string; log: string; downloads: DownloadRow[];
-  status: { connected: boolean; version?: string | null; binary?: string; error?: string; devices?: GpuDevice[]; running?: boolean };
-}
-export interface HfFiles { repo: string; url: string; suggested: string | null; hardware: ArenaHardware; files: { file: string; size: number; quant: string | null; split: boolean; installed: boolean; fit: ArenaFit }[] }
-export interface HfSearch { query: string; results: { repo: string; downloads: number; likes: number; updated: string | null }[] }
+/** Loading a model into memory before it is needed (POST /api/models/load, GET /api/models/load-state). */
+export interface ModelLoadState { phase: "idle" | "unloading" | "loading" | "ready" | "error"; model?: string; unloading?: string[]; unloaded?: string[]; error?: string; seconds?: number }
+export interface ModelLoadResult { ok: boolean; model: string; unloaded: string[]; seconds: number; processor: string | null; size: number | null; kept_others: boolean }
+/** A model the engine has in memory right now (GET /api/models/loaded). `processor` is Ollama's "100% GPU" / "100% CPU" / "25%/75% CPU/GPU". */
+export interface MemoryModel { name: string; size: number; size_vram: number; gpu_pct: number | null; processor: string | null; context_length: number | null; expires_at: string | null }
+/** What the UI shows under the model dropdown. */
+export interface ModelLoadView { model: string; phase: "unloading" | "loading" | "ready" | "error"; unloading?: string[]; unloaded?: string[]; error?: string; processor?: string | null; seconds?: number }
+
 export interface SavedState {
-  path: string; state: { client?: string; engine?: string; model?: string; num_ctx?: number; project?: { path: string; name: string }; session?: { uid: string | null; id: number | null; title: string } };
-  resolved: { project: { path: string } | null; session: Session | null; engine?: string; model?: string; num_ctx?: number } | null;
+  path: string; state: { client?: string; model?: string; num_ctx?: number; project?: { path: string; name: string }; session?: { uid: string | null; id: number | null; title: string } };
+  resolved: { project: { path: string } | null; session: Session | null; model?: string; num_ctx?: number } | null;
 }
 
 /** Arena benchmark data and what this machine can run (backend/app/providers/arena.py). */
@@ -149,3 +133,25 @@ export interface CompactResult { ok: boolean; reason?: string; covers?: number; 
 export interface ResetItem { id: string; label: string; detail: string; default: boolean; summary: string; counts: Record<string, number>; bytes: number; paths: string[]; paths_total: number }
 export interface ResetPlan { confirm: string; items: ResetItem[]; keeps: string[] }
 export interface ResetReport { items: { id: string; ok: boolean; files: number; bytes: number; errors: string[] }[]; removed_bytes: number; reload: boolean }
+
+/** GET /api/browser/probe: what the Browser tool learns about an address before showing it (backend/app/system/web.py). */
+export type WebProbe =
+  | { ok: true; url: string; final_url: string; status: number; title: string | null; content_type: string | null; frameable: boolean; blocked_by: string | null }
+  | { ok: false; kind: "invalid" | "timeout" | "dns" | "unreachable" | "redirects" | "error"; error: string };
+
+/** The Token usage window (GET /api/usage/*, backend/app/agents/usagelog.py). Times are milliseconds. */
+export interface UsageTurn {
+  id: number; created: number; model: string | null; ctx: number | null; prompt_tokens: number; completion_tokens: number;
+  first_token_ms: number | null; total_ms: number; load_ms: number | null; prompt_eval_ms: number | null; eval_ms: number | null; tokens_per_sec: number | null; tool_calls: number;
+}
+export interface UsageStat { avg: number | null; median?: number | null; p95?: number | null; max: number | null }
+export interface UsageSummary {
+  turns: number; recorded_input: number; recorded_output: number; busy_ms: number; first_token_ms: UsageStat; total_ms: UsageStat; tokens_per_sec: UsageStat; partial: boolean;
+}
+export interface UsageSessionRow { id: number; title: string; model: string | null; created: number; updated: number; input_tokens: number; output_tokens: number; project: string | null; has_folder: boolean; turns: number }
+export interface UsageSessions { version: string; sessions: UsageSessionRow[]; totals: { input_tokens: number; output_tokens: number; sessions: number } }
+export interface UsageSessionData {
+  version: string; truncated: boolean; summary: UsageSummary; turns: UsageTurn[];
+  session: { id: number; title: string; model: string | null; num_ctx: number | null; created: number; updated: number; input_tokens: number; output_tokens: number };
+}
+export type Unchanged = { version: string; unchanged: true };

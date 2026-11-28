@@ -19,7 +19,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; frame-src http: https:; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* ipc: http://ipc.localhost"
     }
   },
   "bundle": {
@@ -40,7 +40,8 @@
     "resources": {
       "../backend/app": "backend/app",
       "../backend/requirements.txt": "backend/requirements.txt",
-      "../packaging/wheelhouse": "wheelhouse"
+      "../backend/requirements-docs.txt": "backend/requirements-docs.txt",
+      "../build/wheelhouse": "wheelhouse"
     },
     "linux": {
       "deb": {

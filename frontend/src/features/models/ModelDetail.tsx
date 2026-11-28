@@ -14,10 +14,12 @@ import type { Catalog, LibraryInfo, ModelInfo, Overview } from "../../services/t
 import type { Item } from "../../lib/modelGroups";
 import { ArenaFamilySection } from "../benchmarks/ArenaPanel";
 import { ACTIVE, Chip, FIT, norm, TagRow, UninstallButton } from "./ModelParts";
+import { useNoun } from "../../lib/words";
 
 /** Installed model row used inside a detail view: size info plus Unload / Use. */
 function InstalledRow({ m, ov, notChat }: { m: ModelInfo; ov: Overview; notChat: boolean }) {
   const { unloadModel, setModel, session, project } = useApp();
+  const noun = useNoun();
   const l = ov.loaded.find((x) => norm(x.name) === norm(m.name));
   return (
     <div className="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-xs">
@@ -29,7 +31,7 @@ function InstalledRow({ m, ov, notChat }: { m: ModelInfo; ov: Overview; notChat:
       </div>
       {l && <Button size="sm" variant="outline" title="Free this model's memory now" onClick={() => void unloadModel(m.name)}><PowerOff size={11} /> Unload</Button>}
       <Button size="sm" variant="secondary" disabled={!project || notChat || session?.model === m.name}
-        title={!project ? "Open a project first" : notChat ? "Embedding model: cannot chat" : "Use this model for the current session"} onClick={() => void setModel(m.name)}>Use</Button>
+        title={!project ? "Open a project first" : notChat ? "Embedding model: cannot chat" : `Use this model for the current ${noun}`} onClick={() => void setModel(m.name)}>Use</Button>
       <UninstallButton name={m.name} size={m.size} />
     </div>
   );

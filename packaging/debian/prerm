@@ -1,7 +1,6 @@
 #!/bin/sh
 # Before Zeus-Agent is removed: stop it, and remove what it keeps in every user's home folder (settings, history, logs, window data).
-#   apt remove zeus  -> all of that except the models Zeus-Agent downloaded (kept, and reported)
-#   apt purge zeus   -> also the downloaded models (see postrm)
+#   apt remove zeus  -> all of that (Ollama and its models are never touched)
 # Upgrades and reinstalls (prerm upgrade) leave everything alone. A user can keep their data by creating ~/.zeus/keep-data.
 set -e
 RES="${ZEUS_RES_DIR:-/usr/lib/zeus}"
@@ -13,18 +12,12 @@ zeus_pids() { pgrep -f "^($RES/venv/bin/python -m app|$BIN)( |\$)" 2>/dev/null |
 stop_zeus() {
     pids="$(zeus_pids)"
     [ -n "$pids" ] || return 0
-    kids=""
-    for p in $pids; do                                  # the llama-server that the backend started for a model
-        for k in $(pgrep -P "$p" 2>/dev/null || true); do
-            [ "$(cat "/proc/$k/comm" 2>/dev/null)" = "llama-server" ] && kids="$kids $k"
-        done
-    done
     # shellcheck disable=SC2086
-    kill -TERM $pids $kids 2>/dev/null || true
+    kill -TERM $pids 2>/dev/null || true
     i=0
     while [ "$i" -lt 20 ]; do                           # up to 5 seconds to leave cleanly
         left=""
-        for p in $pids $kids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
+        for p in $pids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
         [ -z "$left" ] && return 0
         sleep 0.25
         i=$((i + 1))

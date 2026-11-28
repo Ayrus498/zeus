@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS downloads(
   completed INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, error TEXT,
   started REAL NOT NULL, updated REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS turns(
+  id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, created REAL NOT NULL,
+  model TEXT, engine TEXT, ctx INTEGER, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0,
+  first_token_ms INTEGER, total_ms INTEGER NOT NULL DEFAULT 0, load_ms INTEGER, prompt_eval_ms INTEGER, eval_ms INTEGER, tokens_per_sec REAL,
+  tool_calls INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, id);
 """
 
 log = logging.getLogger("zeus.db")
@@ -65,6 +71,8 @@ class Database:
             c.execute("ALTER TABLE sessions ADD COLUMN last_model TEXT")
         if "engine" not in cols:
             c.execute("ALTER TABLE sessions ADD COLUMN engine TEXT")
+        if "agent" not in cols:
+            c.execute("ALTER TABLE sessions ADD COLUMN agent TEXT")            # the slug of the agent (persona) the chat started with, see workspace/agentkit.py
         for col, ddl in (("summary", "TEXT"), ("summary_msgs", "INTEGER NOT NULL DEFAULT 0"), ("summary_updated", "REAL")):
             if col not in cols:
                 c.execute(f"ALTER TABLE sessions ADD COLUMN {col} {ddl}")
@@ -123,6 +131,9 @@ class Database:
 
     def set_setting(self, key, value):
         self.x("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+    def delete_setting(self, key):
+        self.x("DELETE FROM settings WHERE key=?", (key,))
 
 
 def now() -> float:

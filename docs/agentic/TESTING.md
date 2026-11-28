@@ -27,7 +27,7 @@ flowchart BT
 | Integration | REST and WebSocket behaviour with a real SQLite database and a scripted model | `test_api.py`, `test_agent.py`, `test_mission.py` |
 | Terminal app | the real screen, driven through a pseudo-terminal and a screen emulator, with real Ollama models | `test_cli.py` and the pty method in §5 |
 | Browser | the real UI in Chromium against a real backend and model | `scripts/manual/scroll_check.py`, `scripts/manual/models_library_check.py` and the method in §6 |
-| End to end (build gate) | the real built UI in Chromium and the real terminal app in a pty, against a fake Ollama and the fake llama-server; includes the GUI-to-CLI hand-over through `state.json` | `scripts/e2e/` (run by `packaging/build-deb.sh`) |
+| End to end (build gate) | the real built UI in Chromium and the real terminal app in a pty, against a fake Ollama; includes the GUI-to-CLI hand-over through `state.json` | `scripts/e2e/` (run by `packaging/build-deb.sh`) |
 | Launcher | the real release binary under a pseudo-terminal and a virtual display | method in §7 |
 | Model behaviour | what real local models do with the agent's prompts and tools | `scripts/manual/real_model_demo.py`, §8 |
 | Package | what is inside the `.deb`, and what its install/removal scripts do (run for real with stand-ins for getent/runuser and real processes: `test_maintainer_scripts.py`, `test_cleanup.py`) | `dpkg-deb` checks in §9 |
@@ -42,7 +42,7 @@ flowchart BT
 | Frontend types | `cd frontend && npx tsc --noEmit` | must report nothing |
 | Frontend build | `cd frontend && npx vite build` | must succeed |
 
-Backend tests live in `backend/tests/<package>/`, mirroring `backend/app` (`packaging/` holds the install-script and version tests); shared helpers stay at the top (`conftest.py`, `paths.py`, `gguf_util.py`, `fixtures/`). `test_architecture.py` checks the layering rules of [STRUCTURE.md](../STRUCTURE.md), that every router is mounted and that tests sit in the right folder; `modelconnectors/test_connector_contract.py` checks that every engine keeps the connector contract.
+Backend tests live in `backend/tests/<package>/`, mirroring `backend/app` (`packaging/` holds the install-script and version tests); shared helpers stay at the top (`conftest.py`, `paths.py`, `fixtures/`). `test_architecture.py` checks the layering rules of [STRUCTURE.md](../STRUCTURE.md), that every router is mounted and that tests sit in the right folder; `modelconnectors/test_connector_contract.py` checks that the connector keeps the contract.
 
 Backend files: `test_convert` 38, `test_cli` 34, `test_auto_router` 28, `test_mission` 24, `test_permissions` 23, `test_rescue` 20,
 `test_models_library` 20, `test_tools` 18, `test_library` 10, `test_api` 16, `test_agent` 14, `test_zeusdir` 11, `test_modelprefs` 11, `test_model_details` 8,
@@ -150,7 +150,7 @@ Not verified: <list>
 
 ## 10. The end-to-end suite (`scripts/e2e/`)
 
-`backend/.venv/bin/python scripts/e2e/run.py` runs 26 ordered cases (16 GUI, 9 CLI and a last, destructive GUI case that resets the stack) on one isolated stack: a fake Ollama (`fake_ollama.py`), the backend tests' fake `llama-server`, generated GGUF files, a temp project and the frontend built against the stack's port. GUI cases use Playwright/Chromium; CLI cases use a pseudo-terminal (`terminal.py`). The GUI cases create a conversation on llama.cpp and the CLI cases resume it with `--continue`, then a new Ollama conversation made in the terminal must appear as the saved state (`/api/state`).
+`backend/.venv/bin/python scripts/e2e/run.py` runs ordered cases (GUI, then CLI, then a last, destructive GUI case that resets the stack) on one isolated stack: a fake Ollama (`fake_ollama.py`, which can load and unload models with a delay), a temp project and the frontend built against the stack's port. GUI cases use Playwright/Chromium; CLI cases use a pseudo-terminal (`terminal.py`). The GUI cases create a conversation and the CLI cases resume it with `--continue`, then a new conversation made in the terminal must appear as the saved state (`/api/state`).
 
 | Option | Meaning |
 |---|---|

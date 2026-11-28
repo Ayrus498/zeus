@@ -27,7 +27,7 @@ decision; a front end only renders requests and sends the user's answer.
 | API | `backend/app/api` | REST and two WebSocket endpoints; `main.py` composes, `routes/` has one router per feature | A3 |
 | Agents | `backend/app/agents` | agent loop (`AgentEngine`), prompts, rescue of printed files, missions, per-model preferences, auto routing | A3 |
 | Toolchain | `backend/app/toolchain` | tool schemas, argument validation, implementations; the permission engine (modes, per-action policy, session grants, command classification); the subprocess runner; text tool-call parsing. Mutating tools call the permission engine first | A3, A8 |
-| Model connectors | `backend/app/modelconnectors` | the engines behind one contract (`base.py`): Ollama client and catalogue, llama.cpp (llama-server, GGUF, Ollama's store read-only), registry, downloads | A3 |
+| Model connectors | `backend/app/modelconnectors` | Ollama behind one contract (`base.py`): the Ollama client, catalogue and library, the model loader, downloads | A3 |
 | Model hub | `backend/app/modelhub` | Arena benchmark data, what fits this machine | A3 |
 | Memory | `backend/app/memory` | project memory notes, rolling summary | A3 |
 | Workspace | `backend/app/workspace` | project registry, conversations, live `SessionRuntime` event bus, `.zeus/` mirror and restore, `state.json` | A3 |
@@ -82,7 +82,7 @@ conversation, to command output and to streaming code blocks, and the conversati
 Modes `read_only`, `approval` (default), `trusted` and `custom`. Policy is per action: read, create, edit, delete, run command, install, git commit and git push. Delete always asks. Session grants are keyed by action and target. Blocked commands (sudo, destructive patterns, pipe to shell) are never allowed.
 
 ### 4.3 Providers and models
-The connector contract in `modelconnectors/base.py` (`status`, `list_models`, `show`, `chat_stream`, `chat_once`, `running`, `unload`, `delete`, `pull_stream`, errors derived from `ConnectorError`) keeps other engines possible: Ollama and llama.cpp both keep it, and `tests/modelconnectors/test_connector_contract.py` checks it. Model capabilities and context length come from Ollama's `/api/show`; the catalogue adds purpose, examples and fit guidance; the full public library list and search come from ollama.com (`providers/library.py`, cached, offline copy kept), and live details are fetched and cached.
+The connector contract in `modelconnectors/base.py` (`status`, `list_models`, `show`, `chat_stream`, `chat_once`, `running`, `unload`, `delete`, `pull_stream`, errors derived from `ConnectorError`) keeps other engines possible (Ollama is the one Zeus-Agent is focused on), and `tests/modelconnectors/test_connector_contract.py` checks it. Model capabilities and context length come from Ollama's `/api/show`; the catalogue adds purpose, examples and fit guidance; the full public library list and search come from ollama.com (`providers/library.py`, cached, offline copy kept), and live details are fetched and cached.
 
 ### 4.4 Desktop UI
 React, TypeScript, Tailwind, zustand, Monaco. State in `stores/app.ts`; HTTP and WebSocket in `services/`. Scrolling behaviour is in §3.3. The webview has no native `confirm()`, so confirmations are in-app dialogs.

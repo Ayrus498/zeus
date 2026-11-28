@@ -1,6 +1,17 @@
 import { useApp } from "../../stores/app";
 import { fmtNum } from "../../lib/utils";
 import { LiveMetrics } from "./LiveMetrics";
+import { ExternalLink as WindowIcon } from "lucide-react";
+import { showUsageWindow } from "../usage/showUsageWindow";
+
+const OpenWindow = () => (
+  <div className="border-b border-border p-3">
+    <button type="button" onClick={() => void showUsageWindow()} data-testid="open-usage-window"
+      className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-xs font-medium hover:border-accent hover:bg-surface-2">
+      <WindowIcon size={13} className="text-accent" />Open token usage window</button>
+    <p className="mt-1.5 text-center text-[11px] text-muted">Tokens, response latency and processing time for every conversation, in a window of its own.</p>
+  </div>
+);
 
 function Row({ k, v, hint }: { k: string; v: string; hint?: string }) {
   return <div className="flex justify-between border-b border-border py-1.5 text-xs"><span className="text-muted" title={hint}>{k}</span><span className="font-mono">{v}</span></div>;
@@ -8,12 +19,13 @@ function Row({ k, v, hint }: { k: string; v: string; hint?: string }) {
 
 export function UsagePanel() {
   const { session, usage, modelState, modelMeta } = useApp();
-  if (!session) return <div className="h-full overflow-auto"><LiveMetrics /></div>;
+  if (!session) return <div className="h-full overflow-auto"><OpenWindow /><LiveMetrics /></div>;
   const cap = session.num_ctx ?? 0;
   const used = usage?.context_used ?? 0;
   const pct = cap ? Math.min(100, Math.round((used / cap) * 100)) : 0;
   return (
     <div className="h-full overflow-auto">
+    <OpenWindow />
     <LiveMetrics />
     <div className="border-t border-border p-4">
       <div className="mb-2 text-xs text-muted">Session</div><div className="mb-3 font-mono text-sm">{session.model ?? "—"}</div><div className="mb-3 font-mono text-sm">{session.model ?? "—"}</div>

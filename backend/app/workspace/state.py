@@ -1,14 +1,13 @@
 """The "where was I" file: ~/.zeus/state.json.
 
-Whichever client you used last (the desktop app or the terminal app) records the project, conversation, engine, model, context
+Whichever client you used last (the desktop app or the terminal app) records the project, conversation, model, context
 window and permission mode you were working with. `zeus --cli --continue` reads it to resume exactly that, and the desktop app
 can do the same. The file is plain JSON so it can be read or edited by hand:
 
     {"version": "0.2.2", "updated": 1795500000.0, "client": "gui",
-     "engine": "llamacpp", "model": "qwen2.5-coder-1.5b-instruct-q4_k_m", "num_ctx": 16384, "permission_mode": "approval",
+     "model": "qwen3:8b", "num_ctx": 16384, "permission_mode": "approval",
      "project": {"path": "/home/me/app", "name": "app"},
-     "session": {"uid": "3f2c...", "id": 12, "title": "Add a login page"},
-     "models": {"ollama": "qwen3:8b", "llamacpp": "qwen2.5-coder-1.5b-instruct-q4_k_m"}}
+     "session": {"uid": "3f2c...", "id": 12, "title": "Add a login page"}}
 
 It is a pointer, not a copy: the conversation itself stays in the database and in <project>/.zeus/sessions/. It is treated as
 untrusted input when read back (types and sizes are checked, the project must still be an existing folder).
@@ -42,7 +41,7 @@ def sanitize(doc) -> dict:
     if not isinstance(doc, dict):
         return {}
     out: dict = {}
-    for k in ("client", "engine", "model", "permission_mode"):
+    for k in ("client", "model", "permission_mode"):
         t = _text(doc.get(k), 300)
         if t:
             out[k] = t

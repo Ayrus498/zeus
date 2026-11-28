@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import subprocess
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
 from ...core import config
-from ...core.database import now
 from ...toolchain.engine import _resolve_write
 from ...toolchain.permissions import ACTIONS, MODES, PathViolation, PermissionManager, resolve_in_workspace
 from ...toolchain.permissions import PathViolation
@@ -19,7 +17,7 @@ from ..schemas import AddProject, CreateProject, PermUpdate, SaveFile
 
 def router(ctx) -> APIRouter:
     r = APIRouter()
-    db, projects, sessions, zfiles, runtimes, project_perms, proj_or_404 = ctx.db, ctx.projects, ctx.sessions, ctx.zfiles, ctx.runtimes, ctx.project_perms, ctx.proj_or_404
+    activity, projects, sessions, zfiles, runtimes, project_perms, proj_or_404 = ctx.activity, ctx.projects, ctx.sessions, ctx.zfiles, ctx.runtimes, ctx.project_perms, ctx.proj_or_404
 
     @r.get("/api/projects")
     async def list_projects():
@@ -93,8 +91,7 @@ def router(ctx) -> APIRouter:
             raise HTTPException(409, f"{rel} already exists")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(b.content, encoding="utf-8")
-        db.x("INSERT INTO file_changes(session_id,project_id,path,op,before,after,created) VALUES(?,?,?,?,?,?,?)",
-             (b.session_id, pid, rel, "edit" if before is not None else "create", before, b.content, now()))
+        activity.record_change(b.session_id, pid, rel, "edit" if before is not None else "create", before, b.content)
         return {"ok": True, "path": rel, "bytes": len(b.content.encode("utf-8")), "overwritten": before is not None}
 
     @r.get("/api/projects/{pid}/tree")
@@ -130,9 +127,7 @@ def router(ctx) -> APIRouter:
     async def changes(pid: int, session_id: int | None = None):
         """Net change per path made by the agent: created / modified / deleted."""
         proj_or_404(pid)
-        rows = db.q("SELECT id,path,op,before,after FROM file_changes WHERE project_id=?"
-                    + (" AND session_id=?" if session_id else "") + " ORDER BY id",
-                    (pid, session_id) if session_id else (pid,))
+        rows = activity.changes(pid, session_id)
         agg: dict[str, dict] = {}
         for r in rows:
             a = agg.setdefault(r["path"], {"path": r["path"], "first_op": r["op"], "before": r["before"], "last_op": r["op"], "after": r["after"]})
@@ -148,9 +143,7 @@ def router(ctx) -> APIRouter:
     @r.get("/api/projects/{pid}/changes/diff")
     async def change_diff(pid: int, path: str, session_id: int | None = None):
         proj_or_404(pid)
-        rows = db.q("SELECT op,before,after FROM file_changes WHERE project_id=? AND path=?"
-                    + (" AND session_id=?" if session_id else "") + " ORDER BY id",
-                    (pid, path, session_id) if session_id else (pid, path))
+        rows = activity.changes_of(pid, path, session_id)
         if not rows:
             raise HTTPException(404, "no recorded changes")
         return {"path": path, "before": rows[0]["before"] or "", "after": rows[-1]["after"] or "",
@@ -162,7 +155,7 @@ def router(ctx) -> APIRouter:
         if b.mode not in (*MODES, "custom"):
             raise HTTPException(400, "unknown mode")
         custom = {k: v for k, v in (b.custom or {}).items() if k in ACTIONS and v in ("allow", "ask", "deny")}
-        db.x("UPDATE projects SET permission_mode=?, custom_permissions=? WHERE id=?", (b.mode, json.dumps(custom), pid))
+        projects.set_permissions(pid, b.mode, custom)
         for sid, rt in runtimes.items():       # takes effect immediately, even mid-run
             s = sessions.get(sid)
             if s and s["project_id"] == pid:

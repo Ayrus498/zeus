@@ -10,10 +10,10 @@ class SessionManager:
         self.db = db
         self.files = None   # optional ZeusFiles mirror, set by the app
 
-    def create(self, project_id: int, title: str = "New session", model: str | None = None, num_ctx: int | None = None, engine: str | None = None) -> dict:
+    def create(self, project_id: int, title: str = "New session", model: str | None = None, num_ctx: int | None = None, agent: str | None = None) -> dict:
         t = now()
-        sid = self.db.x("INSERT INTO sessions(project_id,title,model,num_ctx,created,updated,uid,engine) VALUES(?,?,?,?,?,?,?,?)",
-                        (project_id, title, model, num_ctx, t, t, uuid.uuid4().hex, engine))
+        sid = self.db.x("INSERT INTO sessions(project_id,title,model,num_ctx,created,updated,uid,agent) VALUES(?,?,?,?,?,?,?,?)",
+                        (project_id, title, model, num_ctx, t, t, uuid.uuid4().hex, agent))
         self._changed(sid)
         return self.get(sid)
 
@@ -24,13 +24,26 @@ class SessionManager:
     def get(self, sid: int) -> dict | None:
         return self.db.one("SELECT * FROM sessions WHERE id=?", (sid,))
 
+    def by_uid(self, uid: str) -> dict | None:
+        return self.db.one("SELECT * FROM sessions WHERE uid=?", (uid,))
+
+    def set_project(self, sid: int, project_id: int) -> None:
+        self.db.x("UPDATE sessions SET project_id=? WHERE id=?", (project_id, sid))
+        self._changed(sid)
+
+    def clear_summary(self, sid: int) -> None:
+        self.db.x("UPDATE sessions SET summary=NULL, summary_msgs=0, summary_updated=NULL WHERE id=?", (sid,))
+
+    def missions(self, sid: int) -> list[dict]:
+        return self.db.q("SELECT * FROM missions WHERE session_id=? ORDER BY id", (sid,))
+
     def list(self, project_id: int | None = None) -> list[dict]:
         if project_id:
             return self.db.q("SELECT * FROM sessions WHERE project_id=? ORDER BY updated DESC", (project_id,))
         return self.db.q("SELECT * FROM sessions ORDER BY updated DESC LIMIT 50")
 
     def update(self, sid: int, **fields) -> dict:
-        allowed = {k: v for k, v in fields.items() if k in ("title", "model", "num_ctx", "engine") and v is not None}
+        allowed = {k: v for k, v in fields.items() if k in ("title", "model", "num_ctx") and v is not None}
         for k, v in allowed.items():
             self.db.x(f"UPDATE sessions SET {k}=? WHERE id=?", (v, sid))
         self._changed(sid)

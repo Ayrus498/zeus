@@ -6,13 +6,13 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 
-from ...modelconnectors import registry as eng
 from ..schemas import SessionCreate, SessionPatch
 
 
 def router(ctx) -> APIRouter:
     r = APIRouter()
-    db, sessions, engines, state_store, runtimes, client_of, record_state, proj_or_404 = ctx.db, ctx.sessions, ctx.engines, ctx.state_store, ctx.runtimes, ctx.client_of, ctx.record_state, ctx.proj_or_404
+    projects = ctx.projects
+    db, sessions, state_store, runtimes, client_of, record_state, proj_or_404 = ctx.db, ctx.sessions, ctx.state_store, ctx.runtimes, ctx.client_of, ctx.record_state, ctx.proj_or_404
 
     @r.get("/api/state")
     async def get_state():
@@ -22,18 +22,18 @@ def router(ctx) -> APIRouter:
         proj, sess = None, None
         pr = doc.get("project")
         if pr and Path(pr["path"]).is_dir():
-            proj = db.one("SELECT * FROM projects WHERE path=?", (pr["path"],))
+            proj = projects.by_path(pr["path"])
         sd = doc.get("session") or {}
         if sd.get("uid"):
-            sess = db.one("SELECT * FROM sessions WHERE uid=?", (sd["uid"],))
+            sess = sessions.by_uid(sd["uid"])
         if not sess and sd.get("id"):
-            sess = db.one("SELECT * FROM sessions WHERE id=?", (sd["id"],))
+            sess = sessions.get(sd["id"])
         if sess and not proj:
-            proj = db.one("SELECT * FROM projects WHERE id=?", (sess["project_id"],))
+            proj = projects.row(sess["project_id"])
             if proj and not Path(proj["path"]).is_dir():
                 proj = None
         if doc and (proj or sess):
-            out["resolved"] = {"project": proj, "session": sess, "engine": doc.get("engine") or (sess or {}).get("engine"),
+            out["resolved"] = {"project": proj, "session": sess,
                                "model": doc.get("model"), "num_ctx": doc.get("num_ctx"), "permission_mode": doc.get("permission_mode")}
         return out
 
@@ -50,11 +50,11 @@ def router(ctx) -> APIRouter:
 
     @r.post("/api/sessions")
     async def create_session(b: SessionCreate, request: Request):
-        proj_or_404(b.project_id)
-        name = eng.valid_engine(b.engine) or engines.default()
-        model = b.model or engines.last_model(name) or (db.get_setting("default_model") if name == "ollama" else None)
+        pid = b.project_id if b.project_id is not None else projects.scratch()["id"]
+        proj_or_404(pid)
+        model = b.model or db.get_setting("default_model")
         ctx = b.num_ctx or int(db.get_setting("default_num_ctx", "16384"))
-        sess = sessions.create(b.project_id, b.title or "New session", model, ctx, name)
+        sess = sessions.create(pid, b.title or "New session", model, ctx, b.agent)
         record_state(sess["id"], client_of(request))
         return sess
 
@@ -63,12 +63,7 @@ def router(ctx) -> APIRouter:
         sess = sessions.get(sid)
         if not sess:
             raise HTTPException(404, "unknown session")
-        fields = b.model_dump()
-        if fields.get("engine") is not None and not eng.valid_engine(fields["engine"]):
-            raise HTTPException(400, "unknown engine (use ollama or llamacpp)")
-        out = sessions.update(sid, **fields)
-        if fields.get("model"):
-            engines.remember_model(engines.name_of(out), fields["model"])
+        out = sessions.update(sid, **b.model_dump())
         record_state(sid, client_of(request))
         return out
 
@@ -88,17 +83,13 @@ def router(ctx) -> APIRouter:
 
     @r.get("/api/executions")
     async def executions(project_id: int, session_id: int | None = None):
-        q = "SELECT id,session_id,command,started,finished,exit_code,status,output FROM executions WHERE project_id=?"
-        a: list = [project_id]
-        if session_id:
-            q += " AND session_id=?"; a.append(session_id)
-        return db.q(q + " ORDER BY id DESC LIMIT 100", a)
+        return ctx.activity.executions(project_id, session_id)
 
     @r.get("/api/sessions/{sid}/missions")
     async def session_missions(sid: int):
         if not sessions.get(sid):
             raise HTTPException(404, "unknown session")
-        rows = db.q("SELECT * FROM missions WHERE session_id=? ORDER BY id", (sid,))
+        rows = sessions.missions(sid)
         for r in rows:
             for k in ("criteria", "plan", "log"):
                 try:

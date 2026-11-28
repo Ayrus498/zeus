@@ -1,14 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { BookMarked, Boxes, Cpu, RotateCcw, Info, Layers, Link2, Settings, Sparkles, Package } from "lucide-react";
+import { BookMarked, Boxes, RotateCcw, Info, Link2, Settings, Sparkles, Package } from "lucide-react";
 import { useApp } from "../../stores/app";
 import { cn } from "../../lib/utils";
 import type { SettingsView } from "../../services/types";
 
 /** Settings button with a drop-up menu: Models, Ollama endpoint, current model, installed models, About. */
 export function SettingsMenu() {
-  const { ollama, models, session, overview, setModelsOpen, openSettings, engines, engine, setLlamaOpen, setEngineHelpOpen, setMemoryOpen, setResetOpen, project, ctxInfo } = useApp();
-  const eng = engine();
-  const llama = engines?.engines.find((e) => e.id === "llamacpp");
+  const { ollama, models, session, overview, setModelsOpen, openSettings, setMemoryOpen, setResetOpen, project, ctxInfo } = useApp();
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const downloading = overview?.downloads.filter((d) => d.status === "queued" || d.status === "running").length ?? 0;
@@ -33,13 +31,11 @@ export function SettingsMenu() {
   const go = (fn: () => void) => () => { setOpen(false); fn(); };
   const view = (v: SettingsView) => go(() => openSettings(v));
   const items: { id: string; icon: typeof Boxes; label: string; hint: string; run: () => void; badge?: string; danger?: boolean }[] = [
-    { id: "engine", icon: Layers, label: "Engine", hint: `${eng === "llamacpp" ? "llama.cpp" : "Ollama"} · switch, or get help choosing`, run: go(() => setEngineHelpOpen(true)) },
     { id: "memory", icon: BookMarked, label: "Project memory", hint: project ? (ctxInfo?.memory.exists ? `${ctxInfo.memory.bytes.toLocaleString()} bytes saved · notes every new conversation starts with` : "Notes every new conversation starts with") : "Open a project first", run: go(() => setMemoryOpen(true)) },
-    { id: "llama", icon: Cpu, label: "llama.cpp", hint: llama ? (llama.available ? `llama-server ${llama.version ?? ""} · ${llama.models} GGUF model${llama.models === 1 ? "" : "s"}` : "llama-server not found · set up") : "Server path, model folders, downloads", run: go(() => setLlamaOpen(true)) },
     { id: "models", icon: Boxes, label: "Models", hint: "Ollama library: browse, download, uninstall, Auto mode", run: go(() => setModelsOpen(true)), badge: downloading ? `${downloading} downloading` : undefined },
     { id: "endpoint", icon: Link2, label: "Ollama endpoint", hint: ollama?.connected ? `Connected · Ollama ${ollama.version ?? ""}` : "Not connected", run: view("endpoint") },
     { id: "model", icon: Sparkles, label: "Current model", hint: session?.model ?? "No session open", run: view("model") },
-    { id: "installed", icon: Package, label: "Installed models", hint: `${models.length} ${eng === "llamacpp" ? "GGUF models" : "installed"}`, run: view("installed") },
+    { id: "installed", icon: Package, label: "Installed models", hint: `${models.length} installed`, run: view("installed") },
     { id: "reset", icon: RotateCcw, label: "Reset Zeus-Agent…", hint: "Clean everything and start as a fresh installation", run: go(() => setResetOpen(true)), danger: true },
     { id: "about", icon: Info, label: "About Zeus-Agent", hint: "Version, device and memory", run: view("about") },
   ];

@@ -68,6 +68,8 @@ More screens and every command: [docs/COMMANDS.md](docs/COMMANDS.md).
 - **Terminal UI (`zeus --cli`)**: a Claude-Code-style coding agent right in your terminal. It opens in the folder you start it from, shows the thunder-bolt with your session and device information beside it, and takes prompts with a live slash-command menu: `/settings` (Models, Ollama endpoint, Current model, Installed models, About), `/ollama-model`, `/ollama-ctx`, `/permissions` (read only / approval / trusted), `/project <path>`, `/mission <file>`, `/new`, `/resume`, `/changes`, `/doctor` and more. File changes and commands are approved inline. It shares projects, conversations and permissions with the desktop app. See [Terminal UI](#terminal-ui-zeus--code).
 - **Settings drop-up menu**: Models, Ollama endpoint, Current model, Installed models and About (version, founder, GitHub, platform, CPU, GPU/VRAM, RAM and swap, read from the real machine).
 - **Models window (Settings → Models)**: a searchable window with collapsible families (Qwen, DeepSeek, Llama, Gemma, Mistral…) on the left and details on the right; a curated guide to ~30 well-known Ollama models (what each is best for, how well it suits the Zeus-Agent agent, approximate sizes, whether it fits your GPU/RAM) with a detailed write-up and example prompts for each, the **latest details fetched live from ollama.com** (summary, README, available versions), **Download**, **Unload** and **Uninstall** buttons, live download progress, persisted download history and in-page error messages. If Ollama is missing, it shows an install/start guide with links. **The whole public Ollama library is listed too**: every other model on ollama.com/library (about 270 families, most popular first) appears under "Ollama library" with its description, capabilities, sizes and a one-click Download per version, and what you type in the search box is also searched on ollama.com, including community models (marked, with a warning that they are not reviewed). A new model such as `ornith` shows up without waiting for a Zeus-Agent update.
+- **Token usage window** (status bar tokens, the Usage tab, or `/tokens`): a window of its own, so it never slows the conversation. For any conversation you pick it shows the tokens in and out, time to first token, response time, generation speed and where the time went (loading, reading the prompt, writing), per response as charts with hover values, live while you work; "All conversations" compares them. Per-response details are recorded from now on; older conversations show their totals.
+- **Browser tool** (right pane): click a link in a chat answer or in command/terminal output (for example the `http://localhost:5173` a dev server prints), or type an address (`localhost:3000`, `example.com`), and the page or web service opens inside Zeus-Agent. Pages that refuse to be embedded say why and offer your own browser; Ctrl/⌘-click opens your browser directly. See [features/tools](frontend/src/features/tools/README.md).
 - **Live Usage tab**: `ollama ps` (loaded models, GPU/CPU split, keep-alive), GPU utilization / VRAM (NVIDIA, AMD), Ollama and system CPU/RAM, with interactive hover charts, plus real token counts from Ollama.
 - **Session memory in `.zeus/` folders**: every conversation (the context sent to Ollama) is mirrored to `<project>/.zeus/sessions/` and settings to `~/.zeus/settings.json`, and reloaded automatically when Zeus-Agent or the project is opened (even after the internal database is lost). See [Where your data lives](#where-your-data-lives).
 - **Persistent sessions** in SQLite, copy buttons on code blocks, streaming terminal with cancel and timeout.
@@ -89,6 +91,8 @@ The **backend owns every file operation and every authorization decision**. The 
 and sends the user's answer; a rejected or unanswered request never executes. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Run from source (development)
+
+On Ubuntu/Debian, `./setup.sh` installs every tool below (`--check` only reports, `--dry-run` previews, it also creates `backend/.venv`, runs `npm ci` and installs Chromium for the e2e tests; `--tools-only` skips that).
 
 Requirements: Python 3.10+, Node 20+, [Ollama](https://ollama.com) running with at least one model (tool-capable models such as `qwen3-coder` work best), and `zenity` (native folder picker).
 
@@ -122,10 +126,10 @@ sudo apt install ./dist/zeus_$(cat VERSION)_amd64.deb
 writes it into every file that carries it: the app (`backend/app/core/config.py`), Cargo, Tauri and npm (and their lock files). From then on every plain build produces exactly that version, and
 `dist/` holds only that one package with its `.sha256` and `RELEASE.json` (version, git tag name such as `v02_03`, checksum, commit). Packages of other versions, and an earlier build of the same version, are moved to `dist/archive/` (a rebuild never overwrites a package you may have installed or shared; `packaging/publish.py`) and are not
 built again. A build refuses to start if any file disagrees with `VERSION`, and a failed `--tag` build restores the previous version. The script prints the tag to create (`git tag v02_03`); pushing
-it is left to you. `packaging/version.py show|check|sync` inspects or repairs the version files, and `packaging/build_deb.sh` is the same script under the underscore name.
+it is left to you. `packaging/version.py show|check|sync` inspects or repairs the version files. `make deb` runs the same build.
 
 Building needs network once (Rust crates, npm packages, and the Python wheels, which `packaging/make-wheelhouse.sh`
-downloads into `packaging/wheelhouse/`). The resulting package is self-contained: its `postinst` creates a virtualenv in
+downloads into `build/wheelhouse/`). The resulting package is self-contained: its `postinst` creates a virtualenv in
 `/usr/lib/zeus/venv` and installs the bundled wheels **offline**. The wheels target the build machine's Python
 (e.g. cp312, x86_64); on a different Python, `postinst` falls back to PyPI.
 Ollama and models are not bundled. Install them separately.
@@ -171,17 +175,15 @@ Install note: the `.deb` bundles MarkItDown with its PDF/Word/PowerPoint/Excel e
 
 ## Uninstalling cleanly
 
-`sudo apt remove zeus` closes the app (and the llama-server it started) and then removes, **for every user who used it**, the folders `~/.zeus` and `~/.local/share/zeus` (database, settings, history, logs),
+`sudo apt remove zeus` closes the app and then removes, **for every user who used it**, the folders `~/.zeus` and `~/.local/share/zeus` (database, settings, history, logs),
 and the desktop window's own storage (`~/.local/share`, `~/.cache`, `~/.config` of `ai.zeus.desktop`). Nothing else is touched: not your project files and **not the `.zeus` folder inside your projects**
-(their saved conversations and project memory belong to the project and come back when you open it again), not Ollama or its models, not models in your own folders. The cleanup runs as each user (never as root), deletes only files it knows, and never follows a symlink. The models Zeus-Agent downloaded are kept by `remove`
-(they can be gigabytes) and removed by `sudo apt purge zeus`. To keep your data when uninstalling, create an empty file `~/.zeus/keep-data` first. Upgrades and `apt install --reinstall` never remove anything.
+(their saved conversations and project memory belong to the project and come back when you open it again), not Ollama or its models. The cleanup runs as each user (never as root), deletes only files it knows, and never follows a symlink. To keep your data when uninstalling, create an empty file `~/.zeus/keep-data` first. Upgrades and `apt install --reinstall` never remove anything.
 If Zeus-Agent was already removed by an older version, `cd backend && .venv/bin/python -m app.maintenance.cleanup --dry-run` (from a source checkout) lists what is left and, without `--dry-run`, removes it.
 
 ## Starting over: reset to a fresh installation
 
 **Settings → Reset Zeus-Agent…** (or `/reset`, in the app and in the terminal) shows exactly what Zeus-Agent has saved and removes only what you tick, after you type `RESET`:
-conversations, projects and settings (the database), the `.zeus` history and memory folder of each project, `~/.zeus/settings.json` and `state.json`, logs and terminal history, and
-(not ticked by default, they can be large) the GGUF models Zeus-Agent downloaded itself. It never touches your own project files, Ollama and its models, models in folders you keep, or the
+conversations, projects and settings (the database), the `.zeus` history and memory folder of each project, `~/.zeus/settings.json` and `state.json`, logs and terminal history. It never touches your own project files, Ollama and its models, or the
 installed program (`sudo apt remove zeus`). It only deletes files it knows by name, never follows a symlink, and refuses requests that come from a web page. Afterwards the app starts as on a first run.
 
 ## Memory: project notes and long conversations
@@ -194,28 +196,24 @@ installed program (`sudo apt remove zeus`). It only deletes files it knows by na
   same model (goal, decisions, files, state, next steps, preferences) and only that summary plus the newest messages are sent. Later summaries fold in the previous one.
   `/compact` does it now, `/summary` shows it, `/summary reset` undoes it, `/context` and the meter beside the prompt box show how full the window is.
 - **Commands in the prompt box.** Type `/` in the desktop app: a menu lists every command (↑↓ choose, Tab completes, Enter runs). Commands either open the matching part of the
-  interface (`/memory`, `/models`, `/best`, `/engine`, `/llamacpp`, `/changes`…) or show their result in the conversation (`/context`, `/compact`, `/help`…).
+  interface (`/memory`, `/models`, `/best`, `/tokens`, `/changes`…) or show their result in the conversation (`/context`, `/compact`, `/help`…).
 
 ## Which model for which job (Models window → "Best for your hardware")
 
 Zeus-Agent reads your GPU and RAM and ranks open models for **coding, agentic coding, agents, chat and reasoning, vision and documents** using
 [Arena](https://arena.ai)'s blind human votes (CC BY 4.0), as compiled by [FreeLLMArena](https://freellmarena.com). Each model gets a verdict for *your* computer
 (runs on the GPU, GPU plus RAM, CPU only, too large), an estimated speed, a table of every quantization (file size, where it runs, quality loss), the
-matching `ollama pull` command and links to Hugging Face and GGUF files for llama.cpp. A family's page in the Models window also shows its Arena score and rank.
+matching `ollama pull` command and a link to Hugging Face. A family's page in the Models window also shows its Arena score and rank.
 In the terminal: `/best`, `/best coding`, `/best agents all`. A snapshot ships with the app; **Refresh** fetches the newest rankings (one plain request to
 freellmarena.com, nothing about you is sent). Scores say which answers people prefer, not that a model passes a test suite; speeds are estimates (about ±30%).
 Not affiliated with Arena or FreeLLMArena.
 
-## Engines: Ollama or llama.cpp
+## Ollama
 
-**Download, uninstall and Ollama's models.** The llama.cpp window's *Download* tab lists the most downloaded GGUF models on Hugging Face, searches as you type (only the typed text is sent), shows how each file would run on your computer and suggests one; *Models* shows where each model came from and lets you uninstall what Zeus-Agent downloaded or what sits in Hugging Face's / llama.cpp's cache (never your own folders). The models you already downloaded with **Ollama** appear there too, as `ollama/<name>`: llama.cpp reads Ollama's model file in place (no copy, no second download, Ollama untouched; remove them with `ollama rm`). In the terminal: `/llamacpp`.
-
-llama.cpp: Zeus-Agent finds `llama-server` by itself (PATH, your home folder, /opt, /usr/local; real llama.cpp installs only, never Ollama's runner), prefers the build that can use your GPU, and the llama.cpp window (Engine & folders → Found on this computer, or `/llamacpp` in the terminal) lets you pick another or search again.
-
-The **Engine** dropdown (before the model dropdown) switches between Ollama and llama.cpp. **Help me choose…** compares them and suggests one for your machine.
-llama.cpp runs GGUF files through `llama-server`; **llama.cpp settings…** sets the `llama-server` path and model folders, tunes GPU layers, context, KV cache and
-flash attention per model, downloads GGUF files from Hugging Face and shows the server log. Each conversation keeps its own engine and model. In the terminal use
-`/engine`, `/llamacpp` and `zeus --cli --engine llamacpp`; `zeus --cli --continue` resumes the conversation you had in the desktop app, engine and model included.
+Zeus-Agent runs its models with [Ollama](https://ollama.com) and is built around it: the Models window browses the whole Ollama library, downloads, unloads and uninstalls models
+(`ollama pull`, `ollama rm`), and **Auto** mode picks a coding or a reasoning model from what is installed. The chosen model is loaded as soon as you pick it (the status under the
+model dropdown shows the progress, and Enter waits for it). If Ollama is missing or not running, Zeus-Agent says so and points to the setup steps at
+[zeus-agent.web.app](https://zeus-agent.web.app). In the terminal, `zeus --cli --continue` resumes the conversation you had in the desktop app, model included.
 
 ## Where your data lives
 
@@ -223,8 +221,8 @@ flash attention per model, downloads GGUF files from Hugging Face and shows the 
 |---|---|
 | `<project>/.zeus/sessions/<id>.json` | One file per conversation: messages, tool calls, model, context size, token counts |
 | `<project>/.zeus/project.json`, `README.md`, `.gitignore` | Project info; `.gitignore` contains `*` so history is **never committed** by accident |
-| `~/.zeus/settings.json` | Ollama endpoint, default engine/model/context, llama.cpp settings, the list of known projects |
-| `~/.zeus/state.json` | Where you were: project, conversation, engine, model, context and permission mode, written by the desktop app and by `zeus --cli`. `zeus --cli --continue` resumes it |
+| `~/.zeus/settings.json` | Ollama endpoint, default model/context, the list of known projects |
+| `~/.zeus/state.json` | Where you were: project, conversation, model, context and permission mode, written by the desktop app and by `zeus --cli`. `zeus --cli --continue` resumes it |
 | `~/.local/share/zeus/zeus.db` | Live SQLite store (fast queries); the `.zeus` files are the durable copy it is rebuilt from |
 
 On startup Zeus-Agent restores any projects, settings and sessions that the database lacks; adding or opening a project
@@ -263,7 +261,7 @@ python3 scripts/manual/real_model_demo.py --parent /tmp/zeus-demo --name zeus-no
 backend/      FastAPI backend and terminal app, organised by feature: core, system, modelconnectors, modelhub, toolchain, agents, memory, workspace, documents, maintenance, mcp, api, cli (+ tests that mirror them)
 frontend/     React + TypeScript + Tailwind UI (feature folders under src/features)
 src-tauri/    Tauri 2 desktop shell (spawns/stops the backend) and app icons
-packaging/    build-deb.sh (build_deb.sh), version.py, make-wheelhouse.sh, Debian postinst/prerm
+packaging/    build-deb.sh, version.py, make-wheelhouse.sh, Debian postinst/prerm
 scripts/      e2e/ (end-to-end suite), manual/ (one-off real-model and browser checks), data/ (data updaters), run-backend.sh (dev)
 docs/         ARCHITECTURE.md, STRUCTURE.md (the map and the layering rules), COMMANDS.md (zeus --cli reference), agentic/ (requirements, design, development, testing and agent orchestration), screenshots
 ```

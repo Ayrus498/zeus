@@ -2,22 +2,21 @@ import { create } from "zustand";
 import { api, type PermInfo, type Settings } from "../services/api";
 import { Socket } from "../services/socket";
 import type {
-  ChangeEntry, ContextInfo, EngineId, EnginesInfo, Mode, ModelInfo, ModelMeta, OllamaStatus, PermissionRequest, Policy, Project, Session, TimelineItem, Usage, Overview, Toast, Attachment, MissionState, SettingsView,
+  ChangeEntry, ContextInfo, Mode, ModelInfo, ModelMeta, OllamaStatus, PermissionRequest, Policy, Project, Session, TimelineItem, Usage, Overview, Toast, Attachment, MissionState, ModelLoadView, MemoryModel, SettingsView, WorkspaceRequest, KitItem,
 } from "../services/types";
 
-export type RightTab = "files" | "changes" | "terminal" | "usage";
+export type RightTab = "files" | "changes" | "terminal" | "usage" | "browser";          // "browser": features/tools/browser
 export interface OpenFile { path: string; mode: "file" | "diff" }
 
 interface State {
   backendUp: boolean; error: string | null;
   ollama: OllamaStatus | null; settings: Settings | null;
   models: ModelInfo[]; modelMeta: ModelMeta | null;
-  engines: EnginesInfo | null; engineHelpOpen: boolean; llamaOpen: boolean;
-  memoryOpen: boolean; resetOpen: boolean; pendingModel: { engine: EngineId; name: string } | null; ctxInfo: ContextInfo | null; modelsTarget: string | null;
+  memoryOpen: boolean; resetOpen: boolean; pendingModel: { name: string } | null; ctxInfo: ContextInfo | null; modelsTarget: string | null;
   projects: Project[]; project: Project | null; sessions: Session[]; session: Session | null; allSessions: Record<number, Session[]>;
   perms: PermInfo | null;
   timeline: TimelineItem[]; running: boolean; modelState: "idle" | "loading" | "ready"; activeModel: string | null;
-  pending: PermissionRequest[]; usage: Usage | null;
+  pending: PermissionRequest[]; pendingWorkspace: WorkspaceRequest[]; respondWorkspace(id: string, path: string | null): void; usage: Usage | null;
   changes: ChangeEntry[]; treeVersion: number; openFile: OpenFile | null; rightTab: RightTab; settingsOpen: boolean; settingsView: SettingsView; modelsOpen: boolean;
   overview: Overview | null; toasts: Toast[]; attachment: Attachment | null;
   setAttachment(a: Attachment | null): void; sendMission(o: { note: string; rounds: number; verifier: "same" | "think" }): void;
@@ -26,18 +25,28 @@ interface State {
   toast(text: string, level?: Toast["level"]): void; dismissToast(id: number): void;
   init(): Promise<void>; refreshOllama(): Promise<void>; refreshModels(): Promise<void>;
   setMemoryOpen(o: boolean): void; setResetOpen(o: boolean): void; refreshContext(): Promise<ContextInfo | null>; addLocal(item: Extract<TimelineItem, { kind: "local" }>): void; clearTimeline(): void; openModels(target?: string | null): void;
-  refreshEngines(): Promise<void>; setEngine(e: EngineId): Promise<void>; engine(): EngineId; setEngineHelpOpen(o: boolean): void; setLlamaOpen(o: boolean): void;
+  kitOpen: "agent" | "skill" | null; setKitOpen(k: "agent" | "skill" | null): void; skills: KitItem[]; refreshSkills(): Promise<void>;
+  chatSetup: { projectId: number | null } | null; setChatSetup(v: { projectId: number | null } | null): void;      // projectId null = the default folder (the home folder)
+  startChat(o: { projectId: number | null; agent?: string | null; model: string | null; num_ctx: number }): Promise<void>;
+  projectsReady: boolean; view: "welcome" | "chat"; setView(v: "welcome" | "chat"): void;
   selectProject(id: number): Promise<void>; addProjectFromPicker(): Promise<void>; addProjectPath(p: string): Promise<void>;
   createProject(parent: string, name: string): Promise<void>; removeProject(id: number): Promise<void>;
   newSession(): Promise<void>; selectSession(id: number): Promise<void>; renameSession(id: number, t: string): Promise<void>; deleteSession(id: number): Promise<void>;
   setModel(name: string): Promise<void>; setCtx(n: number): Promise<void>;
-  sendPrompt(t: string): void; stop(): void; respond(id: string, d: "once" | "session" | "reject"): void;
+  /** Unload the previous model and load the conversation's one now; `modelLoad` says how far it is. Resolves true when the model is ready. */
+  warmModel(): Promise<boolean>; modelLoad: ModelLoadView | null;
+  /** Open a conversation from anywhere (the start page): its project first, then that conversation. */
+  openConversation(sess: Session): Promise<void>;
+  /** What Ollama has in memory right now (null until first read); kept fresh by the status under the model dropdown. */
+  loaded: MemoryModel[] | null; refreshLoaded(): Promise<void>;
+  sendPrompt(t: string, skill?: string): void; stop(): void; respond(id: string, d: "once" | "session" | "reject"): void;
   setMode(m: Mode, custom?: Record<string, Policy>): Promise<void>;
   refreshChanges(): Promise<void>; bump(): void; setOpenFile(f: OpenFile | null): void; setRightTab(t: RightTab): void; setSettingsOpen(o: boolean): void; openSettings(v: SettingsView): void; setModelsOpen(o: boolean): void;
   saveSettings(s: Partial<Settings>): Promise<void>; notify(text: string, level?: "info" | "error"): void;
 }
 
 let sock: Socket | null = null;
+let loadSeq = 0;                                   // the newest model load wins: answers of older ones are ignored
 let seq = 0;
 let toastSeq = 0;
 let started = false;
@@ -100,7 +109,8 @@ export const useApp = create<State>((set, get) => {
   function handle(ev: Record<string, any>) { // eslint-disable-line @typescript-eslint/no-explicit-any
     if (ev.type !== "token") flushTokens();            // keep event order: pending text lands before whatever comes next
     switch (ev.type) {
-      case "state": set({ running: ev.running, pending: ev.pending.map((p: PermissionRequest) => ({ ...p, session_id: ev.session_id })) }); break;
+      case "state": set({ running: ev.running, pending: ev.pending.map((p: PermissionRequest) => ({ ...p, session_id: ev.session_id })),
+        pendingWorkspace: (ev.pending_workspace ?? []).map((w: WorkspaceRequest) => ({ ...w, session_id: ev.session_id })) }); break;
       case "run_start": set({ running: true }); break;
       case "mission_start":
         set((st) => ({ running: true, timeline: [...st.timeline, { kind: "mission", mid: ev.id, name: ev.name, title: ev.title, objective: ev.objective, criteria: ev.criteria,
@@ -128,6 +138,14 @@ export const useApp = create<State>((set, get) => {
       case "tool_result":
         patchLast((i) => (i.kind === "tool" ? { ...i, result: ev.output, ok: ev.ok } : i), (i) => i.kind === "tool" && i.result === undefined && i.name === ev.name); break;
       case "permission_request": set((s) => ({ pending: [...s.pending, ev as PermissionRequest] })); break;
+      case "workspace_request": set((s) => ({ pendingWorkspace: [...s.pendingWorkspace, ev as WorkspaceRequest] })); break;
+      case "workspace_set": {                                            // the chat moved into the folder the user chose: keep the conversation on screen, switch the project around it
+        const pr = ev.project as Project, sess = ev.session as Session;
+        set({ pendingWorkspace: [], project: pr, session: sess, openFile: null, changes: [] });
+        void Promise.all([api.getPerms(pr.id), api.sessions(pr.id), api.projects()]).then(([perms, sessions, projects]) => set({ perms, sessions, projects }));
+        void get().refreshSkills(); void get().refreshChanges(); get().bump();
+        break;
+      }
       case "permission_decision": break;
       case "command_start":
         set((s) => ({ timeline: [...s.timeline, { kind: "command", runId: ev.run_id, command: ev.command, output: "", status: "running" }], rightTab: s.rightTab })); break;
@@ -147,7 +165,7 @@ export const useApp = create<State>((set, get) => {
       case "error": get().notify(ev.message, "error"); break;
       case "notice": get().notify(ev.text, ev.level === "error" ? "error" : "info"); break;
       case "run_end":
-        set((s) => ({ running: false, modelState: "idle", pending: [], timeline: s.timeline.map((i) => (i.kind === "assistant" && i.streaming ? { ...i, streaming: false } : i)) }));
+        set((s) => ({ running: false, modelState: "idle", pending: [], pendingWorkspace: [], timeline: s.timeline.map((i) => (i.kind === "assistant" && i.streaming ? { ...i, streaming: false } : i)) }));
         if (ev.status === "stopped") get().notify("Generation stopped.");
         if (ev.status === "step_limit") get().notify("Stopped after reaching the step limit.", "error");
         void get().refreshChanges(); get().bump(); void get().refreshContext();
@@ -158,7 +176,8 @@ export const useApp = create<State>((set, get) => {
 
   async function loadSession(sess: Session | null) {
     sock?.close(); sock = null; tokenBuf.text = ""; if (tokenTimer) { clearTimeout(tokenTimer); tokenTimer = null; }
-    set({ session: sess, timeline: [], pending: [], running: false, usage: null, modelState: "idle", activeModel: sess?.last_model ?? null });
+    loadSeq++;                                                                              // another conversation: whatever was loading is not what this one shows
+    set({ session: sess, timeline: [], pending: [], running: false, usage: null, modelState: "idle", activeModel: sess?.last_model ?? null, modelLoad: null });
     if (!sess) return;
     const msgs = await api.messages(sess.id);
     const tl = timelineFromMessages(msgs);
@@ -177,16 +196,20 @@ export const useApp = create<State>((set, get) => {
     }
     sock = new Socket(`/ws/sessions/${sess.id}`, handle);
     void api.openSession(sess.id).catch(() => undefined);                       // remember it as the conversation you were last in (state.json)
-    void get().refreshModels();                                                 // the model list belongs to the conversation's engine
+    void get().refreshModels();
     void get().refreshContext();
-    if (sess.model && sess.model !== "auto") void api.modelInfo(sess.model, sess.num_ctx ?? undefined, get().engine()).then((m) => set({ modelMeta: m })).catch(() => set({ modelMeta: null }));
+    if (sess.model && sess.model !== "auto") void api.modelInfo(sess.model, sess.num_ctx ?? undefined).then((m) => set({ modelMeta: m })).catch(() => set({ modelMeta: null }));
     else set({ modelMeta: null });
   }
 
   return {
-    backendUp: false, error: null, ollama: null, settings: null, models: [], modelMeta: null, engines: null, engineHelpOpen: false, llamaOpen: false, memoryOpen: false, resetOpen: false, pendingModel: null, ctxInfo: null, modelsTarget: null,
+    backendUp: false, error: null, modelLoad: null, loaded: null, ollama: null, settings: null, models: [], modelMeta: null, memoryOpen: false, resetOpen: false, pendingModel: null, ctxInfo: null, modelsTarget: null,
+    kitOpen: null, setKitOpen: (kitOpen) => set({ kitOpen }), skills: [],
+    async refreshSkills() { try { set({ skills: (await api.kit(get().project?.id ?? null)).skills }); } catch { set({ skills: [] }); } },
+    chatSetup: null, setChatSetup: (chatSetup) => set({ chatSetup }),
+    projectsReady: false, view: "welcome", setView: (view) => set({ view }),
     projects: [], project: null, sessions: [], session: null, allSessions: {}, perms: null,
-    timeline: [], running: false, modelState: "idle", activeModel: null, pending: [], usage: null,
+    timeline: [], running: false, modelState: "idle", activeModel: null, pending: [], pendingWorkspace: [], usage: null,
     changes: [], treeVersion: 0, openFile: null, rightTab: "files", settingsOpen: false, settingsView: "endpoint", modelsOpen: false,
 
     overview: null, toasts: [], attachment: null,
@@ -250,15 +273,12 @@ export const useApp = create<State>((set, get) => {
         await api.health(); set({ backendUp: true });
       } catch { started = false; set({ backendUp: false }); setTimeout(() => void get().init(), 1500); return; }
       const settings = await api.settings(); set({ settings });
-      await Promise.all([get().refreshOllama(), get().refreshEngines(), get().refreshModels()]);
-      const projects = await api.projects(); set({ projects });
-      const first = projects.find((p) => p.exists !== false);
-      if (first) await get().selectProject(first.id);
+      await Promise.all([get().refreshOllama(), get().refreshModels()]);
+      const projects = await api.projects(); set({ projects, projectsReady: true });          // the start page lists them; nothing is opened until you choose
       setInterval(() => void get().refreshOllama(), 10000);
-      setInterval(() => void get().refreshEngines(), 20000);
     },
     async refreshOllama() { try { set({ ollama: await api.ollama() }); } catch { set({ ollama: { connected: false, endpoint: get().settings?.ollama_url ?? "", error: "backend unreachable" } }); } },
-    async refreshModels() { try { set({ models: await api.models(get().engine()) }); } catch { set({ models: [] }); } },
+    async refreshModels() { try { set({ models: await api.models() }); } catch { set({ models: [] }); } },
     setResetOpen: (resetOpen) => set(resetOpen ? { resetOpen, settingsOpen: false } : { resetOpen }),
     setMemoryOpen: (memoryOpen) => set(memoryOpen ? { memoryOpen, settingsOpen: false } : { memoryOpen }),
     async refreshContext() {
@@ -268,30 +288,12 @@ export const useApp = create<State>((set, get) => {
     addLocal: (item) => set((s) => ({ timeline: [...s.timeline, item] })),
     clearTimeline: () => set({ timeline: [] }),
     openModels: (modelsTarget = null) => set({ modelsOpen: true, modelsTarget, settingsOpen: false }),
-    async refreshEngines() { try { set({ engines: await api.engines() }); } catch { /* the engines panel keeps its last state */ } },
-    engine: () => (get().session?.engine ?? get().settings?.engine ?? get().engines?.default ?? "ollama") as EngineId,
-    setEngineHelpOpen: (engineHelpOpen) => set({ engineHelpOpen }),
-    setLlamaOpen: (llamaOpen) => set(llamaOpen ? { llamaOpen, engineHelpOpen: false, settingsOpen: false } : { llamaOpen }),
-    /** Switch the engine for the current conversation (and for new ones). The model resets to the one last used with that engine. */
-    async setEngine(name) {
-      const sess = get().session;
-      try {
-        const info = await api.setEngine(name, sess?.id ?? null);
-        set((st) => ({ engines: info, settings: st.settings ? { ...st.settings, engine: name } : st.settings }));
-        if (sess && get().project) {
-          const sessions = await api.sessions(get().project!.id);
-          set({ sessions, session: sessions.find((x) => x.id === sess.id) ?? get().session, modelMeta: null });
-        }
-        await get().refreshModels();
-        const m = get().session?.model;
-        if (m && m !== "auto") try { set({ modelMeta: await api.modelInfo(m, get().session?.num_ctx ?? undefined, name) }); } catch { set({ modelMeta: null }); }
-      } catch (e) { get().notify(`Could not switch engine: ${e instanceof Error ? e.message : e}`, "error"); }
-    },
 
     async selectProject(id) {
       const project = await api.openProject(id);
       const [perms, sessions] = await Promise.all([api.getPerms(id), api.sessions(id)]);
-      set({ project, perms, sessions, projects: await api.projects(), openFile: null, changes: [] });
+      set({ project, perms, sessions, projects: await api.projects(), openFile: null, changes: [], view: "chat" });
+      void get().refreshSkills();
       await loadSession(sessions[0] ?? null);   // resume the most recent conversation
       void get().refreshChanges(); get().bump();
     },
@@ -300,7 +302,14 @@ export const useApp = create<State>((set, get) => {
       try { const { path } = await api.pickFolder(); if (path) await get().addProjectPath(path); }
       catch (e) { get().notify(String(e instanceof Error ? e.message : e), "error"); }
     },
-    async createProject(parent, name) { const p = await api.createProject(parent, name); await get().selectProject(p.id); },
+    async createProject(parent, name) { const p = await api.createProject(parent, name); await get().selectProject(p.id); set({ chatSetup: { projectId: p.id } }); },   // a new project starts by choosing its model
+    async startChat({ projectId, model, num_ctx, agent }) {
+      const sess = await api.createSession({ project_id: projectId, model, num_ctx, agent });   // projectId null: a chat with no folder yet
+      await get().selectProject(sess.project_id);                                           // opens its project; the newest conversation there is this one
+      set({ chatSetup: null, view: "chat", pendingModel: null });
+      try { await api.saveSettings({ default_num_ctx: num_ctx, ...(model ? { default_model: model } : {}) }); } catch { /* defaults are a convenience */ }
+      void get().warmModel();                                                                // the chosen model loads now, not at the first prompt
+    },
     async removeProject(id) {
       try { await api.removeProject(id); } catch (e) { get().notify(`Could not remove project: ${e instanceof Error ? e.message : e}`, "error"); return; }
       const projects = await api.projects(); set({ projects });
@@ -315,13 +324,15 @@ export const useApp = create<State>((set, get) => {
       if (!p) { get().notify("Open or create a project first: a conversation belongs to a project.", "error"); return; }
       const s = get().settings;
       const prev = get().session;
-      const eng = get().engine();
-      const sameEngine = !prev || (prev.engine ?? "ollama") === eng;
-      const pend = get().pendingModel;
-      const chosen = pend && pend.engine === eng ? pend.name : undefined;           // a model picked before any project was open
-      const model = sameEngine ? (prev?.model ?? chosen ?? (eng === "ollama" ? s?.default_model : undefined)) : chosen;
-      const sess = await api.createSession({ project_id: p.id, engine: eng, model, num_ctx: prev?.num_ctx ?? s?.default_num_ctx });
+      const chosen = get().pendingModel?.name;                                       // a model picked before any project was open
+      const model = prev?.model ?? chosen ?? s?.default_model;
+      const sess = await api.createSession({ project_id: p.id, model, num_ctx: prev?.num_ctx ?? s?.default_num_ctx });
       set({ sessions: [sess, ...get().sessions], pendingModel: null }); await loadSession(sess);
+    },
+    async openConversation(sess) {
+      await get().selectProject(sess.project_id);                                       // (this resumes the project's newest conversation...)
+      if (get().session?.id !== sess.id) await get().selectSession(sess.id);              // ...unless another one was asked for
+      set({ view: "chat" });
     },
     async selectSession(id) { const s = get().sessions.find((x) => x.id === id); if (s) await loadSession(s); },
     async renameSession(id, title) { const s = await api.patchSession(id, { title }); set((st) => ({ sessions: st.sessions.map((x) => (x.id === id ? s : x)), session: st.session?.id === id ? s : st.session })); },
@@ -334,32 +345,66 @@ export const useApp = create<State>((set, get) => {
     async setModel(name) {
       let sess = get().session;
       if (!sess && !get().project) {                                    // nothing to attach a model to yet (a fresh install, or after a reset): remember the choice and say so
-        set({ pendingModel: { engine: get().engine(), name } });
+        set({ pendingModel: { name } });
         get().notify(`${name === "auto" ? "Auto mode" : name} will be used for your first conversation. Open or create a project to begin.`);
         return;
       }
       if (!sess) { await get().newSession(); sess = get().session; }
       if (!sess) return;
       const s = await api.patchSession(sess.id, { model: name });
-      if (get().engine() === "ollama") await api.saveSettings({ default_model: name });          // (llama.cpp remembers its last model per engine on the backend)
+      await api.saveSettings({ default_model: name });
       set((st) => ({ session: s, sessions: st.sessions.map((x) => (x.id === s.id ? s : x)) }));
-      if (name === "auto") { set({ modelMeta: null }); return; }        // Auto resolves a real model per prompt
-      try { set({ modelMeta: await api.modelInfo(name, s.num_ctx ?? undefined, get().engine()) }); } catch (e) { set({ modelMeta: null }); get().notify(String(e instanceof Error ? e.message : e), "error"); }
+      void get().warmModel();                                           // unload the previous model, load this one (Auto resolves a real model per prompt: nothing to load)
+      if (name === "auto") { set({ modelMeta: null }); return; }
+      try { set({ modelMeta: await api.modelInfo(name, s.num_ctx ?? undefined) }); } catch (e) { set({ modelMeta: null }); get().notify(String(e instanceof Error ? e.message : e), "error"); }
     },
     async setCtx(n) {
       const sess = get().session; if (!sess) return;
       const s = await api.patchSession(sess.id, { num_ctx: n });
       await api.saveSettings({ default_num_ctx: n });
       set((st) => ({ session: s, sessions: st.sessions.map((x) => (x.id === s.id ? s : x)) }));
-      if (s.model && s.model !== "auto") try { set({ modelMeta: await api.modelInfo(s.model, n, get().engine()) }); } catch { /* keep old */ }
+      void get().warmModel();                                           // a new context window reloads the model
+      if (s.model && s.model !== "auto") try { set({ modelMeta: await api.modelInfo(s.model, n) }); } catch { /* keep old */ }
+    },
+    async refreshLoaded() {
+      try { set({ loaded: (await api.loadedModels()).models }); } catch { /* the status keeps what it last knew */ }
+    },
+    async warmModel() {
+      const s = get().session;
+      const seq = ++loadSeq;
+      if (!s || !s.model || s.model === "auto") { set({ modelLoad: null }); return true; }
+      const model = s.model;
+      set({ modelLoad: { model, phase: "loading" } });
+      const poll = setInterval(async () => {                              // the backend says whether it is still unloading the previous model or already loading this one
+        try {
+          const st = await api.loadState();
+          if (seq === loadSeq && st.model === model && (st.phase === "unloading" || st.phase === "loading")) set({ modelLoad: { model, phase: st.phase, unloading: st.unloading } });
+        } catch { /* the load request itself reports a real failure */ }
+      }, 400);
+      try {
+        const r = await api.loadModel({ model, num_ctx: s.num_ctx ?? undefined });
+        if (seq !== loadSeq) return false;
+        set({ modelLoad: { model, phase: "ready", unloaded: r.unloaded, processor: r.processor, seconds: r.seconds } });
+        void get().refreshLoaded();
+        return true;
+      } catch (e) {
+        if (seq !== loadSeq) return false;
+        set({ modelLoad: { model, phase: "error", error: e instanceof Error ? e.message : String(e) } });
+        return false;
+      } finally { clearInterval(poll); }
     },
 
-    sendPrompt(text) {
+
+    sendPrompt(text, skill) {
       if (!get().session) return;
-      set((s) => ({ timeline: [...s.timeline, { kind: "user", text }], running: true }));
-      sock?.send({ type: "prompt", content: text });
+      set((s) => ({ timeline: [...s.timeline, { kind: "user", text: skill ? `/${skill} ${text}` : text }], running: true }));
+      sock?.send({ type: "prompt", content: text, ...(skill ? { skill } : {}) });
     },
     stop() { sock?.send({ type: "stop" }); },
+    respondWorkspace(id, path) {
+      sock?.send({ type: "workspace_response", id, path });
+      set((s) => ({ pendingWorkspace: s.pendingWorkspace.filter((w) => w.id !== id) }));
+    },
     respond(id, decision) {
       sock?.send({ type: "permission_response", id, decision });
       set((s) => ({ pending: s.pending.filter((p) => p.id !== id) }));

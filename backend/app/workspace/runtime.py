@@ -13,6 +13,7 @@ class SessionRuntime:
         self.subscribers: set = set()
         self.task: asyncio.Task | None = None
         self.pending: dict[str, tuple[asyncio.Future, dict]] = {}
+        self.pending_workspace: dict[str, tuple[asyncio.Future, dict]] = {}      # 'which folder should I work in?' questions
 
     @property
     def running(self) -> bool:
@@ -46,3 +47,23 @@ class SessionRuntime:
         for fut, _ in list(self.pending.values()):
             if not fut.done():
                 fut.set_result("reject")
+        for fut, _ in list(self.pending_workspace.values()):
+            if not fut.done():
+                fut.set_result(None)
+
+    async def request_workspace(self, req: dict) -> str | None:
+        """Ask the user for a project folder in the chat; the answer is a path, or None when they decline."""
+        fut = asyncio.get_running_loop().create_future()
+        self.pending_workspace[req["id"]] = (fut, req)
+        await self.emit({"type": "workspace_request", **req})
+        try:
+            return await fut
+        finally:
+            self.pending_workspace.pop(req["id"], None)
+
+    def respond_workspace(self, req_id: str, path) -> bool:
+        item = self.pending_workspace.get(req_id)
+        if not item or item[0].done():
+            return False
+        item[0].set_result(str(path).strip() if isinstance(path, str) and path.strip() else None)
+        return True

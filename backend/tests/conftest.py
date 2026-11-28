@@ -14,17 +14,6 @@ def _isolated_zeus_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("ZEUS_HOME", str(tmp_path_factory.mktemp("zeushome")))
 
 
-@pytest.fixture(autouse=True)
-def _no_real_llama_cpp(monkeypatch):
-    """Tests must not find (or run) a llama-server, or list models, that happen to be installed on the developer's machine."""
-    from app.modelconnectors.llamacpp import finder as llamafind
-    from app.modelconnectors.llamacpp.provider import LlamaCppProvider
-    from app.modelconnectors.llamacpp import ollama_models as ollamastore
-    monkeypatch.setattr(llamafind, "discover", lambda *a, **k: [])
-    monkeypatch.setattr(LlamaCppProvider, "_standard", lambda self: [])
-    monkeypatch.setattr(ollamastore, "store_dirs", lambda *a, **k: [])                 # nor the Ollama models stored on the developer's machine
-
-
 @pytest.fixture
 def ws_dir(tmp_path):
     d = tmp_path / "proj"

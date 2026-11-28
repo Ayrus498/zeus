@@ -27,6 +27,11 @@ def wait_gone(pid: int, seconds: float = 8.0) -> bool:
         time.sleep(0.1)
     return False
 
+# Stand-in "programs" that just stay alive, copied under the names the package scripts look for (zeus, the backend).
+# Not /bin/sleep: on systems with uutils coreutils (Ubuntu 25.10+) it is a multicall binary that refuses to run under another name.
+SLEEPER = os.path.realpath("/usr/bin/python3")
+SLEEP_ARGS = ["-c", "import time; time.sleep(60)"]
+
 
 class Box:
     """A fake machine: users with home folders, an installed package folder, stand-in system commands."""
@@ -43,7 +48,7 @@ class Box:
         (self.res / "venv/bin/python").symlink_to("/usr/bin/python3")
         (self.res / "backend").symlink_to(BACKEND)
         self.bin.parent.mkdir(parents=True)
-        shutil.copy2("/bin/sleep", self.bin)
+        shutil.copy2(SLEEPER, self.bin)
         self.stubs.mkdir()
         (self.stubs / "getent").write_text('#!/bin/sh\n[ "$1" = passwd ] && cat "$STUB_PASSWD"\n')
         (self.stubs / "runuser").write_text('#!/bin/sh\n# runuser -u USER -- command...   (no user switch here: the user is recorded)\necho "$2" >> "$STUB_LOG"\nshift 3\nexec "$@"\n')
@@ -51,7 +56,7 @@ class Box:
             (self.stubs / s).chmod(0o755)
         self.lines: list[str] = []
 
-    def user(self, name: str, uid: int, data: bool = True, models: bool = False, home_exists: bool = True) -> Path:
+    def user(self, name: str, uid: int, data: bool = True, home_exists: bool = True) -> Path:
         home = self.tmp / "homes" / name
         if home_exists:
             home.mkdir(parents=True)
@@ -66,11 +71,6 @@ class Box:
             (d / "zeus.log").write_text("x")
             (home / ".local/share/ai.zeus.desktop").mkdir(parents=True)
             (home / ".local/share/ai.zeus.desktop/localstorage").write_text("x")
-        if models and home_exists:
-            m = home / ".local/share/zeus/models"
-            m.mkdir(parents=True, exist_ok=True)
-            (m / "dl.gguf").write_bytes(b"G" * 100)
-            (m / "x.gguf.part").write_bytes(b"P")
         (home / "Documents").mkdir(exist_ok=True) if home_exists else None
         (home / "Documents/own.txt").write_text("mine") if home_exists else None
         return home
@@ -110,7 +110,7 @@ def test_the_package_ships_both_removal_scripts():
 
 # ---------------------------------------------------------------- apt remove
 def test_remove_cleans_every_real_user_and_nobody_else(box):
-    alice, bob = box.user("alice", 1000, models=True), box.user("bob", 1001)
+    alice, bob = box.user("alice", 1000), box.user("bob", 1001)
     root = box.user("root", 0)
     daemon = box.user("daemon", 999)                                 # a system account: never touched
     box.user("carol", 1002, data=False)                              # never used Zeus-Agent: nothing to do (and no helper started)
@@ -122,8 +122,6 @@ def test_remove_cleans_every_real_user_and_nobody_else(box):
     for h in (alice, bob, root):
         assert not has_data(h) and (h / "Documents/own.txt").read_text() == "mine"
     assert has_data(daemon) and has_data(box.homes["nobody"])
-    assert (alice / ".local/share/zeus/models/dl.gguf").exists()      # apt remove keeps the downloaded models...
-    assert "kept the models" in r.stdout and "apt purge zeus" in r.stdout    # ...and says so
 
 
 def test_a_user_can_opt_out_with_a_keep_file(box):
@@ -133,51 +131,32 @@ def test_a_user_can_opt_out_with_a_keep_file(box):
     assert r.returncode == 0 and has_data(alice) and not has_data(bob) and "kept the Zeus-Agent data" in r.stdout
 
 
-def test_remove_stops_zeus_agent_and_its_llama_server_but_nothing_else(box, tmp_path):
+def test_remove_stops_zeus_agent_but_nothing_else(box, tmp_path):
     box.user("alice", 1000)
     fake = tmp_path / "fakeapp/app"
     fake.mkdir(parents=True)
-    llama = tmp_path / "llama-server"
-    shutil.copy2("/bin/sleep", llama)
-    (fake / "__main__.py").write_text(textwrap.dedent(f"""
-        import os, subprocess, sys, time
-        child = subprocess.Popen(["{llama}", "60"])
-        open("{tmp_path}/child-of-%d.pid" % os.getpid(), "w").write(str(child.pid))        # one file per parent: the bystander also runs this
-        time.sleep(60)
-    """))
+    (fake / "__main__.py").write_text("import time\ntime.sleep(60)\n")
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PYTHONPATH": str(tmp_path / "fakeapp")}   # (never the real app: a temp cwd and HOME)
     here = {"cwd": str(tmp_path), "env": env}
     backend = subprocess.Popen([str(box.res / "venv/bin/python"), "-m", "app"], **here)            # looks like: /usr/lib/zeus/venv/bin/python -m app
-    desktop = subprocess.Popen([str(box.bin), "60"], cwd=str(tmp_path))                             # looks like: /usr/bin/zeus
-    bystander_llama = subprocess.Popen([str(llama), "60"], cwd=str(tmp_path))                       # someone else's llama-server: not ours
+    desktop = subprocess.Popen([str(box.bin), *SLEEP_ARGS], cwd=str(tmp_path))                             # looks like: /usr/bin/zeus
     bystander_python = subprocess.Popen(["/usr/bin/python3", "-m", "app"], **here)                  # another python: not ours
     try:
-        mine, theirs = tmp_path / f"child-of-{backend.pid}.pid", tmp_path / f"child-of-{bystander_python.pid}.pid"
-        for _ in range(80):
-            if all(f.exists() and f.read_text() for f in (mine, theirs)):
-                break
-            time.sleep(0.1)
-        child, other_child = int(mine.read_text()), int(theirs.read_text())
+        time.sleep(0.3)
         r = box.run(PRERM, "remove")
         assert r.returncode == 0, r.stderr
-        assert wait_gone(backend.pid) and wait_gone(desktop.pid) and wait_gone(child)             # the app, the backend and the llama-server the backend started
-        assert bystander_llama.poll() is None and bystander_python.poll() is None                  # unrelated processes were left alone...
-        assert os.path.exists(f"/proc/{other_child}") and open(f"/proc/{other_child}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"      # ...and so was the child of the other python
+        assert wait_gone(backend.pid) and wait_gone(desktop.pid)                                    # the app and its backend
+        assert bystander_python.poll() is None                                                      # an unrelated process was left alone
     finally:
-        for p in (backend, desktop, bystander_llama, bystander_python):
+        for p in (backend, desktop, bystander_python):
             p.kill()
             p.wait()
-        for f in tmp_path.glob("child-of-*.pid"):
-            try:
-                os.kill(int(f.read_text()), 9)
-            except (OSError, ValueError):
-                pass
 
 
 def test_the_data_is_cleaned_after_the_app_is_stopped_so_it_cannot_come_back(box, tmp_path):
     """The old behaviour: the app kept running from deleted files and wrote its data again. Stopping comes first."""
     home = box.user("alice", 1000)
-    desktop = subprocess.Popen([str(box.bin), "60"])
+    desktop = subprocess.Popen([str(box.bin), *SLEEP_ARGS])
     try:
         r = box.run(PRERM, "remove")
         assert r.returncode == 0 and wait_gone(desktop.pid) and not has_data(home)
@@ -187,13 +166,13 @@ def test_the_data_is_cleaned_after_the_app_is_stopped_so_it_cannot_come_back(box
 
 
 def test_upgrades_and_reinstalls_never_touch_user_data_or_running_programs(box):
-    home = box.user("alice", 1000, models=True)
-    desktop = subprocess.Popen([str(box.bin), "60"])
+    home = box.user("alice", 1000)
+    desktop = subprocess.Popen([str(box.bin), *SLEEP_ARGS])
     try:
         for action in ("upgrade", "failed-upgrade", "deconfigure", "abort-install"):
             r = box.run(PRERM, action)
             assert r.returncode == 0, (action, r.stderr)
-            assert has_data(home) and (home / ".local/share/zeus/models/dl.gguf").exists(), action
+            assert has_data(home), action
         assert desktop.poll() is None and box.users_cleaned() == []
         assert not (box.res / "venv").exists()                         # (the virtualenv is rebuilt by postinst, as before)
     finally:
@@ -240,23 +219,19 @@ def test_without_runuser_it_explains_and_still_succeeds(box, tmp_path):
 
 
 # ---------------------------------------------------------------- apt purge
-def test_purge_removes_the_downloaded_models_of_every_user_and_only_those(box):
-    alice, bob = box.user("alice", 1000, models=True), box.user("bob", 1001, models=True)
-    (alice / ".local/share/zeus/models/notes.txt").write_text("not a model")
-    daemon = box.user("daemon", 999, models=True)
+def test_purge_removes_the_virtualenv_and_nothing_in_any_home(box):
+    alice = box.user("alice", 1000)
+    (box.res / "venv/bin").mkdir(parents=True, exist_ok=True)
     r = box.run(POSTRM, "purge")
     assert r.returncode == 0, r.stderr
-    assert not (alice / ".local/share/zeus/models/dl.gguf").exists() and not (bob / ".local/share/zeus/models").exists() and "removed 2 downloaded model file(s)" in r.stdout
-    assert (alice / ".local/share/zeus/models/notes.txt").exists()               # unknown files are never deleted
-    assert (daemon / ".local/share/zeus/models/dl.gguf").exists()                  # system accounts are not touched
-    assert (alice / "Documents/own.txt").exists() and (alice / ".zeus/settings.json").exists()      # purge's own job is only the models (prerm cleaned the rest)
+    assert not (box.res / "venv").exists()
+    assert (alice / "Documents/own.txt").exists() and (alice / ".zeus/settings.json").exists()      # purge's job is the virtualenv (prerm cleaned the homes)
 
 
 def test_a_full_purge_leaves_no_zeus_agent_folders(box):
-    home = box.user("alice", 1000, models=True)
+    home = box.user("alice", 1000)
     assert box.run(PRERM, "remove").returncode == 0                                # dpkg runs prerm remove, then postrm remove, then postrm purge
     assert box.run(POSTRM, "remove").returncode == 0
-    assert (home / ".local/share/zeus/models/dl.gguf").exists()
     assert box.run(POSTRM, "purge").returncode == 0
     left = [str(p.relative_to(home)) for p in home.rglob("*") if "zeus" in str(p).lower()]
     assert left == [], left
@@ -265,27 +240,15 @@ def test_a_full_purge_leaves_no_zeus_agent_folders(box):
 
 @pytest.mark.parametrize("action", ["remove", "upgrade", "failed-upgrade", "abort-install", "abort-upgrade", "disappear"])
 def test_postrm_does_nothing_except_on_purge(box, action):
-    home = box.user("alice", 1000, models=True)
+    home = box.user("alice", 1000)
     r = box.run(POSTRM, action)
-    assert r.returncode == 0 and (home / ".local/share/zeus/models/dl.gguf").exists() and box.users_cleaned() == []
-
-
-def test_purge_respects_the_keep_file_and_a_symlinked_models_folder(box, tmp_path):
-    alice, bob = box.user("alice", 1000, models=True), box.user("bob", 1001, models=False)
-    (alice / ".zeus/keep-data").write_text("")
-    precious = tmp_path / "precious"
-    precious.mkdir()
-    (precious / "big.gguf").write_bytes(b"mine")
-    (bob / ".local/share/zeus").mkdir(parents=True, exist_ok=True)
-    (bob / ".local/share/zeus/models").symlink_to(precious)                        # the models folder is a link to the user's own models
-    r = box.run(POSTRM, "purge")
-    assert r.returncode == 0 and (alice / ".local/share/zeus/models/dl.gguf").exists() and (precious / "big.gguf").read_bytes() == b"mine"
+    assert r.returncode == 0 and has_data(home) and (box.res / "venv").exists() and box.users_cleaned() == []
 
 
 def test_removal_never_touches_anything_inside_a_project(box, tmp_path):
     """A project's own .zeus folder (saved conversations, project memory) is project data: it stays, even though the project is listed in the user's settings."""
     import json
-    home = box.user("alice", 1000, models=True)
+    home = box.user("alice", 1000)
     proj = tmp_path / "work/p1"
     (proj / ".zeus/sessions").mkdir(parents=True)
     (proj / ".zeus/sessions/a.json").write_text("{}")

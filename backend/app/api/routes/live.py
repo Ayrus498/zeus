@@ -4,23 +4,70 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from ...agents.engine import AgentSpec
 from ...agents.mission import MAX_DOC_BYTES
-from ...agents.router import AUTO
 from ...core import config
-from ...modelconnectors import registry as eng
-from ...toolchain.engine import ToolContext
+from ...toolchain.engine import ToolContext, ollama_tools
 from ...toolchain.permissions import classify_command, parse_custom
+from ...workspace import agentkit
 from ...workspace.projects import ProjectError
 
 
 def router(ctx) -> APIRouter:
     r = APIRouter()
-    db, projects, sessions, runner, tools, engines, agent, mission_runner, record_state, project_perms, runtime = ctx.db, ctx.projects, ctx.sessions, ctx.runner, ctx.tools, ctx.engines, ctx.agent, ctx.mission_runner, ctx.record_state, ctx.project_perms, ctx.runtime
+    db, projects, sessions, runner, tools, agent, mission_runner, record_state, project_perms, runtime = ctx.db, ctx.projects, ctx.sessions, ctx.runner, ctx.tools, ctx.agent, ctx.mission_runner, ctx.record_state, ctx.project_perms, ctx.runtime
 
-    async def start_run(sid: int, text: str, client: str = "gui"):
+
+    def make_ctx(sid: int, proj: dict, rt) -> ToolContext:
+        """The context one run uses. For a chat with no folder it can ask the user for one (and then points the chat, and this run, at it)."""
+        ctx = ToolContext(project=proj, session_id=sid, agent="coder", perms=rt.perms, db=db, runner=runner, emit=rt.emit, request=rt.request_permission)
+
+        async def ask_workspace(tool: str, args: dict) -> bool:
+            target = str(args.get("path") or args.get("command") or args.get("note") or "")[:120]
+            for _ in range(3):                                           # a mistyped folder is asked again, not given up on
+                path = await rt.request_workspace({"id": uuid.uuid4().hex[:12], "tool": tool, "target": target, "home": str(Path.home())})
+                if not path:
+                    return False
+                try:
+                    chosen = projects.get(projects.add(path)["id"])
+                except ProjectError as e:
+                    await rt.emit({"type": "notice", "level": "error", "text": f"Cannot use that folder: {e}"})
+                    continue
+                sessions.set_project(sid, chosen["id"])
+                rt.perms.mode, rt.perms.custom = chosen["permission_mode"], parse_custom(chosen["custom_permissions"])
+                ctx.project.clear()
+                ctx.project.update(chosen)                               # the rest of this run works in the new folder
+                await rt.emit({"type": "workspace_set", "project": chosen, "session": sessions.get(sid)})
+                return True
+            return False
+
+        ctx.workspace = ask_workspace
+        ctx.skills = lambda: agentkit.list_skills(None if ctx.project.get("scratch") else ctx.project["path"])
+        return ctx
+
+    def make_spec(s: dict, proj: dict) -> AgentSpec:
+        """The agent for one run: the chat's saved agent (persona, tool limits) and the skills it can load."""
+        path = None if proj.get("scratch") else proj["path"]
+        skills = agentkit.list_skills(path)
+        agent = agentkit.get_agent(s.get("agent"), path)
+        tools = ollama_tools(skills=bool(skills))
+        allowed = None
+        if agent and agent["tools"]:
+            allowed = set(agent["tools"]) | ({"use_skill"} if skills else set())
+            tools = [t for t in tools if t["function"]["name"] in allowed]
+        return AgentSpec(tools=tools, persona=agentkit.persona(agent), skills_note=agentkit.skills_note(skills), allowed=allowed)
+
+    def with_skill(text: str, slug, proj: dict) -> str:
+        """/<skill> in the prompt box: the skill's instructions go in front of the request, so it works with any model."""
+        sk = next((x for x in agentkit.list_skills(None if proj.get("scratch") else proj["path"]) if x["slug"] == slug), None) if slug else None
+        return f"[Skill: {sk['name']}]\n{sk['instructions']}\n\n---\n{text}" if sk else text
+
+    async def start_run(sid: int, text: str, client: str = "gui", skill: str | None = None):
         rt = runtime(sid)
         s = sessions.get(sid)
         if rt.running:
@@ -29,20 +76,17 @@ def router(ctx) -> APIRouter:
         if not s["model"]:
             await rt.emit({"type": "error", "message": "No model selected. Choose a model first."})
             return
-        if s["model"] == AUTO and engines.name_of(s) != "ollama":
-            await rt.emit({"type": "error", "message": "Auto mode picks among Ollama models. With llama.cpp, choose a model from the list."})
-            return
         proj = projects.get(s["project_id"])
         rt.perms.mode, rt.perms.custom = proj["permission_mode"], parse_custom(proj["custom_permissions"])
         sessions.auto_title(sid, text)
         record_state(sid, client)
-        ctx = ToolContext(project=proj, session_id=sid, agent="coder", perms=rt.perms, db=db, runner=runner,
-                          emit=rt.emit, request=rt.request_permission)
+        ctx = make_ctx(sid, proj, rt)
+        spec = make_spec(s, proj)
+        run_text = with_skill(text, skill, proj)
 
         async def job():
-            eng.current_engine.set(engines.name_of(sessions.get(sid)))         # this run (and only this run) uses its session's engine
             try:
-                await agent.run(ctx, sessions.get(sid), text)
+                await agent.run(ctx, sessions.get(sid), run_text, spec)
             except asyncio.CancelledError:
                 rt.reject_all()
                 await rt.emit({"type": "run_end", "status": "stopped"})
@@ -70,11 +114,9 @@ def router(ctx) -> APIRouter:
             return
         proj = projects.get(s["project_id"])
         rt.perms.mode, rt.perms.custom = proj["permission_mode"], parse_custom(proj["custom_permissions"])
-        ctx = ToolContext(project=proj, session_id=sid, agent="coder", perms=rt.perms, db=db, runner=runner,
-                          emit=rt.emit, request=rt.request_permission)
+        ctx = make_ctx(sid, proj, rt)
 
         async def job():
-            eng.current_engine.set(engines.name_of(sessions.get(sid)))
             try:
                 await mission_runner.run(ctx, sessions.get(sid), name, content, str(m.get("note") or "")[:4000],
                                          int(m.get("max_rounds") or 5), "think" if m.get("verifier") == "think" else "same")
@@ -95,13 +137,14 @@ def router(ctx) -> APIRouter:
         rt = runtime(sid)
         rt.subscribers.add(ws)
         await ws.send_json({"type": "state", "session_id": sid, "running": rt.running,
-                            "pending": [r for _, r in rt.pending.values()]})
+                            "pending": [r for _, r in rt.pending.values()],
+                            "pending_workspace": [r for _, r in rt.pending_workspace.values()]})
         try:
             while True:
                 m = await ws.receive_json()
                 t = m.get("type")
                 if t == "prompt" and str(m.get("content", "")).strip():
-                    await start_run(sid, m["content"].strip(), "cli" if ws.query_params.get("client") == "cli" else "gui")
+                    await start_run(sid, m["content"].strip(), "cli" if ws.query_params.get("client") == "cli" else "gui", m.get("skill"))
                 elif t == "mission":
                     await start_mission(sid, m)
                 elif t == "stop" and rt.running:
@@ -110,6 +153,8 @@ def router(ctx) -> APIRouter:
                     rt.task.cancel()
                 elif t == "permission_response":
                     rt.respond(m.get("id", ""), m.get("decision", "reject"))
+                elif t == "workspace_response":
+                    rt.respond_workspace(m.get("id", ""), m.get("path"))
         except WebSocketDisconnect:
             pass
         finally:

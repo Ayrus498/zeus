@@ -37,3 +37,10 @@ IMPORTANT: no tools are available in this reply. Do not call tools and do not pr
 - If they ask what you can do: you can read, create and edit files in their project, run commands and tests (with their approval), and explain code; they just ask.
 - If they need files changed or commands run, say you will do it when they ask for it, in a message that is not just a greeting.
 - Keep answers short and concrete."""
+
+
+# Added to the system prompt while a chat has no project folder yet.
+NO_FOLDER_NOTE = """
+
+No project folder has been chosen for this chat yet. Answer questions normally. If the user asks you to create, edit, read or run anything, call the tool as usual with a relative path:
+Zeus-Agent will then ask the user to pick a folder and carry the call out there. Never ask the user for a path yourself and never invent an absolute path."""

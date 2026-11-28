@@ -4,13 +4,12 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from ...memory import project_memory
-from ...modelconnectors import registry as eng
 from ..schemas import MemoryBody, NoteBody
 
 
 def router(ctx) -> APIRouter:
     r = APIRouter()
-    db, sessions, zfiles, engines, agent, runtime, proj_or_404 = ctx.db, ctx.sessions, ctx.zfiles, ctx.engines, ctx.agent, ctx.runtime, ctx.proj_or_404
+    sessions, zfiles, agent, runtime, proj_or_404 = ctx.sessions, ctx.zfiles, ctx.agent, ctx.runtime, ctx.proj_or_404
 
     @r.get("/api/projects/{pid}/memory")
     async def get_memory(pid: int):
@@ -55,18 +54,14 @@ def router(ctx) -> APIRouter:
         model = s["model"] if s["model"] and s["model"] != "auto" else s.get("last_model")
         if not model:
             raise HTTPException(400, "Choose a model first: the summary is written by the conversation's model.")
-        tok = eng.current_engine.set(engines.name_of(s))
-        try:
-            r = await agent.compact(s, p, model, force=True)
-        finally:
-            eng.current_engine.reset(tok)
+        r = await agent.compact(s, p, model, force=True)
         return {**r, "context": agent.context_info(sessions.get(sid), p)}
 
     @r.delete("/api/sessions/{sid}/summary")
     async def reset_summary(sid: int):
         """Forget the summary: the whole conversation is sent to the model again (until it fills the window)."""
         s, p = session_and_project(sid)
-        db.x("UPDATE sessions SET summary=NULL, summary_msgs=0, summary_updated=NULL WHERE id=?", (sid,))
+        sessions.clear_summary(sid)
         zfiles.schedule(sid)
         return agent.context_info(sessions.get(sid), p)
 

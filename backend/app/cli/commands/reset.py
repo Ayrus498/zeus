@@ -18,14 +18,11 @@ def plan_view(plan: dict) -> Group:
     return Group(*parts)
 
 
-def parse_answer(answer: str, plan: dict) -> tuple[list[str] | None, bool]:
-    """(`ids` to remove, models included) or (None, False) when the answer is not exactly the confirmation word (optionally followed by `models`)."""
-    words = answer.split()
-    if not words or words[0] != plan["confirm"] or any(w.lower() != "models" for w in words[1:]):
-        return None, False
-    models = len(words) > 1
-    ids = [it["id"] for it in plan["items"] if it["default"] or (models and it["id"] == "models")]
-    return ids, models
+def parse_answer(answer: str, plan: dict) -> list[str] | None:
+    """The `ids` to remove (every item marked ✓), or None when the answer is not exactly the confirmation word."""
+    if answer.split() != [plan["confirm"]]:
+        return None
+    return [it["id"] for it in plan["items"] if it["default"]]
 
 
 def report_view(report: dict) -> Group:

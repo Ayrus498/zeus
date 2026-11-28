@@ -109,15 +109,9 @@ def test_there_are_no_dependency_cycles_between_packages():
             visit(n, [])
 
 
-def test_connectors_do_not_import_each_other():
-    """A connector is self-contained: shared code lives in modelconnectors/base.py or core/. (registry, downloads and modelinfo sit above the connectors.)"""
+def test_the_connector_contract_imports_nothing_of_the_app():
+    """`base.py` is the shared contract (the agent and the API depend on it, not on Ollama), so it must stay free of app code."""
     conn = APP / "modelconnectors"
-    for engine in ("ollama", "llamacpp"):
-        other = "llamacpp" if engine == "ollama" else "ollama"
-        for f in sorted((conn / engine).rglob("*.py")):
-            pkg = list(f.relative_to(BACKEND).with_suffix("").parts)[:-1]
-            for tgt, line in imports_of(f, pkg):
-                assert not tgt.startswith(f"app.modelconnectors.{other}"), f"{f.relative_to(BACKEND)}:{line} imports the {other} connector"
     base_imports = [t for f in [conn / "base.py"] for t, _ in imports_of(f, ["app", "modelconnectors"])]
     assert base_imports == [], "base.py is the shared contract and must not import app code"
 
@@ -142,3 +136,15 @@ def test_tests_live_in_the_folder_of_the_package_they_test():
 
 def test_the_extension_points_exist():
     assert (APP / "mcp/README.md").exists() and (APP / "modelconnectors/base.py").exists()
+
+
+def test_routes_do_not_write_sql():
+    """The API layer asks the manager that owns a table (workspace/, agents/, ...) and never writes SQL itself: the table layout stays in one place per table."""
+    import re
+    raw = re.compile(r"\bdb\.(x|one|q|conn)\(|\b(INSERT INTO|UPDATE|DELETE FROM|SELECT)\b[^\n]*\b(FROM|SET|VALUES|INTO)\b")
+    bad = []
+    for f in sorted((APP / "api").rglob("*.py")):
+        for n, line in enumerate(f.read_text().splitlines(), 1):
+            if raw.search(line) and not line.lstrip().startswith("#"):
+                bad.append(f"{f.relative_to(BACKEND)}:{n}: {line.strip()[:90]}")
+    assert not bad, "SQL in the API layer, move it to the class that owns the table:\n  " + "\n  ".join(bad)

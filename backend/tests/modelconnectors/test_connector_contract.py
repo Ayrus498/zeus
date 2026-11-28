@@ -3,27 +3,25 @@ import inspect
 
 import pytest
 
-from app.core.database import Database
 from app.modelconnectors.base import Connector, ConnectorError
-from app.modelconnectors.llamacpp.provider import LlamaCppError, LlamaCppProvider
 from app.modelconnectors.ollama.provider import OllamaError, OllamaProvider
 
 
 @pytest.fixture
 def connectors():
-    return {"ollama": OllamaProvider("http://127.0.0.1:9"), "llamacpp": LlamaCppProvider(Database(":memory:"))}
+    return {"ollama": OllamaProvider("http://127.0.0.1:9")}
 
 
 def test_every_connector_offers_the_methods_of_the_contract(connectors):
     for name, c in connectors.items():
         assert isinstance(c, Connector), name
     required = [n for n, _ in inspect.getmembers(Connector, inspect.isfunction) if not n.startswith("_")]
-    assert sorted(required) == ["chat_once", "chat_stream", "delete", "list_models", "pull_stream", "running", "show", "status", "unload"]
+    assert sorted(required) == ["chat_once", "chat_stream", "delete", "list_models", "load", "pull_stream", "running", "show", "status", "unload"]
 
 
 def test_the_streaming_and_async_methods_are_the_right_kind_of_callable(connectors):
     for name, c in connectors.items():
-        for m in ("status", "list_models", "show", "chat_once", "running", "unload", "delete"):
+        for m in ("status", "list_models", "show", "chat_once", "running", "unload", "load", "delete"):
             assert inspect.iscoroutinefunction(getattr(c, m)), f"{name}.{m} must be async"
         for m in ("chat_stream", "pull_stream"):
             assert inspect.isasyncgenfunction(getattr(c, m)), f"{name}.{m} must be an async generator"
@@ -31,19 +29,18 @@ def test_the_streaming_and_async_methods_are_the_right_kind_of_callable(connecto
         assert list(sig.parameters)[:4] == ["model", "messages", "tools", "num_ctx"], name          # the agent calls it positionally
 
 
-def test_errors_share_one_neutral_base_and_do_not_depend_on_each_other():
-    assert issubclass(OllamaError, ConnectorError) and issubclass(LlamaCppError, ConnectorError)
-    assert not issubclass(LlamaCppError, OllamaError) and not issubclass(OllamaError, LlamaCppError)
+def test_an_engines_errors_share_one_neutral_base():
+    assert issubclass(OllamaError, ConnectorError)
 
 
 async def test_status_never_raises_and_says_whether_the_engine_is_usable(connectors):
     for name, c in connectors.items():
-        st = await c.status()                                        # Ollama: nothing listens on port 9. llama.cpp: no llama-server is installed in the test setup
+        st = await c.status()                                        # nothing listens on port 9
         assert isinstance(st, dict) and st["connected"] is False and isinstance(st.get("error"), str) and st["error"], name
 
 
 async def test_the_agent_depends_on_the_contract_not_on_a_particular_engine(db, harness, ws_dir):
-    """A connector that is neither Ollama nor llama.cpp drives the agent loop, and an error it raises is reported to the user like any engine's."""
+    """A connector that is not Ollama drives the agent loop, and an error it raises is reported to the user like any engine's."""
     from app.agents.engine import AgentEngine
     from app.toolchain.engine import ToolEngine
     from app.workspace.sessions import SessionManager

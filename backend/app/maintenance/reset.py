@@ -4,11 +4,11 @@
 nothing else can: the code below only ever deletes files it knows by name or pattern, never follows a symlink, and never touches
 
   * a project's own files (only the known contents of its `.zeus/` folder: session files, memory.md, project.json, README.md and the "*" .gitignore),
-  * Ollama and its models, or models in folders the user keeps (only `*.gguf` / `*.part` files in Zeus-Agent's own download folder, and only when chosen),
+  * Ollama and its models,
   * the installed program (`sudo apt remove zeus` does that).
 
-The five choices (`ITEMS`): the app database (conversations, project list, settings, downloads), each project's `.zeus` history and memory, `~/.zeus`
-(settings.json mirror and state.json), logs and caches, and downloaded GGUF models (not chosen by default: they can be gigabytes).
+The four choices (`ITEMS`): the app database (conversations, project list, settings, downloads), each project's `.zeus` history and memory, `~/.zeus`
+(settings.json mirror and state.json), and logs and caches.
 """
 from __future__ import annotations
 
@@ -25,11 +25,9 @@ ITEMS = {
     "home": {"label": "Settings copy and last-session pointer", "default": True,
              "detail": "~/.zeus/settings.json (the readable copy of your settings) and ~/.zeus/state.json (where `zeus --cli --continue` resumes)."},
     "logs": {"label": "Logs, terminal history and caches", "default": True,
-             "detail": "zeus.log, cli-backend.log, llama-server.log, the terminal app's input history and the python shim folder."},
-    "models": {"label": "Downloaded llama.cpp models", "default": False,
-               "detail": "GGUF files that Zeus-Agent downloaded into its own models folder (they can be large). Models in other folders and everything in Ollama are never touched."},
+             "detail": "zeus.log, cli-backend.log, the terminal app's input history and the python shim folder."},
 }
-LOG_FILES = ("zeus.log", "cli-backend.log", "llama-server.log", "cli_history")
+LOG_FILES = ("zeus.log", "cli-backend.log", "cli_history")
 PROJECT_FILES = ("memory.md", "project.json", "README.md")
 
 
@@ -85,27 +83,19 @@ def log_files(data_dir: Path) -> list[Path]:
     return out
 
 
-def model_files(models_dir: Path) -> list[Path]:
-    if not models_dir.is_dir() or models_dir.is_symlink():
-        return []
-    return [f for f in _tree_files(models_dir) if f.name.endswith((".gguf", ".part", ".gguf.part"))]
-
-
-def plan(db, db_path: str, home: Path, data_dir: Path, models_dir: Path, project_paths: list[str]) -> list[dict]:
+def plan(db, db_path: str, home: Path, data_dir: Path, project_paths: list[str]) -> list[dict]:
     """What each choice would remove. `project_paths` are the known projects (database and settings.json)."""
     counts = {t: db.one(f"SELECT COUNT(*) AS n FROM {t}")["n"] for t in ("projects", "sessions", "messages", "missions", "downloads")}
     proj = {p: project_files(p) for p in dict.fromkeys(project_paths)}
     proj = {p: f for p, f in proj.items() if f}
     state = [home / n for n in ("settings.json", "state.json") if (home / n).is_file() and not (home / n).is_symlink()]
     logs = log_files(data_dir)
-    models = model_files(models_dir)
     rows = {
         "conversations": (counts, sum(_lsize(f) for f in db_files(db_path)), [str(db_path)], f"{_n(counts['projects'], 'project')}, {_n(counts['sessions'], 'conversation')}, {_n(counts['messages'], 'message')}"),
         "project_data": ({"projects": len(proj), "files": sum(len(f) for f in proj.values())}, sum(_lsize(f) for fs in proj.values() for f in fs), [str(Path(p) / ".zeus") for p in proj],
                          f"{_n(len(proj), 'project')} of yours ({_n(sum(len(f) for f in proj.values()), 'file')})"),
         "home": ({"files": len(state)}, sum(_lsize(f) for f in state), [str(f) for f in state], f"{_n(len(state), 'file')} in {home}"),
         "logs": ({"files": len(logs)}, sum(_lsize(f) for f in logs), [str(f) for f in logs], f"{_n(len(logs), 'file')} in {data_dir}"),
-        "models": ({"files": len(models)}, sum(_lsize(f) for f in models), [str(f) for f in models], f"{_n(len(models), 'model file')} in {models_dir}"),
     }
     out = []
     for key, meta in ITEMS.items():
@@ -154,7 +144,7 @@ def _rmdirs(dirs: list[Path]) -> None:
             pass
 
 
-def run(db, db_path: str, ids: list[str], home: Path, data_dir: Path, models_dir: Path, project_paths: list[str]) -> dict:
+def run(db, db_path: str, ids: list[str], home: Path, data_dir: Path, project_paths: list[str]) -> dict:
     """Remove the chosen items. Returns {"items": [{"id", "ok", "files", "bytes", "errors"}], "removed_bytes"}. Unknown ids are refused by the caller."""
     report = []
     # project_data first: it needs the project list the database wipe would erase (the caller passes the list, computed before)
@@ -186,10 +176,5 @@ def run(db, db_path: str, ids: list[str], home: Path, data_dir: Path, models_dir
                 freed += _unlink(f, errors)
                 files += 1
             _rmdirs([data_dir / "shims"])
-        elif key == "models":
-            for f in model_files(models_dir):
-                freed += _unlink(f, errors)
-                files += 1
-            _rmdirs([models_dir])
         report.append({"id": key, "ok": not errors, "files": files, "bytes": freed, "errors": errors[:10]})
     return {"items": report, "removed_bytes": sum(r["bytes"] for r in report)}

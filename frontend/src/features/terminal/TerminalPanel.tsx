@@ -6,6 +6,7 @@ import { api } from "../../services/api";
 import { useApp } from "../../stores/app";
 import type { Execution } from "../../services/types";
 import { cn } from "../../lib/utils";
+import { Linkify } from "../tools/browser/Linkify";
 
 interface Line { text: string; kind: "cmd" | "out" | "err" | "sys" }
 
@@ -37,12 +38,13 @@ export function TerminalPanel() {
 
   const run = () => { if (!cmd.trim() || runId) return; sock.current?.send({ type: "run", command: cmd.trim() }); setCmd(""); setHIdx(-1); };
   if (!project) return <div className="p-4 text-xs text-muted">No project open.</div>;
+  if (project.scratch) return <div className="p-4 text-xs text-muted">No folder yet: commands need a project folder. The chat asks for one when a task needs it.</div>;
   const cmds = history.map((h) => h.command);
   return (
     <div className="flex h-full flex-col">
       <div ref={box} className="min-h-0 flex-1 overflow-auto bg-[#0d1117] p-2 font-mono text-[12px]" aria-label="Terminal output">
         {!lines.length && <div className="text-muted">Commands run in {project.path}. History: ↑/↓. Commands are denied in Read-only mode.</div>}
-        {lines.map((l, i) => <span key={i} className={cn("whitespace-pre-wrap", l.kind === "cmd" && "block text-accent", l.kind === "err" && "text-danger", l.kind === "sys" && "block text-muted", l.kind === "out" && "text-foreground")}>{l.text}</span>)}
+        {lines.map((l, i) => <span key={i} className={cn("whitespace-pre-wrap", l.kind === "cmd" && "block text-accent", l.kind === "err" && "text-danger", l.kind === "sys" && "block text-muted", l.kind === "out" && "text-foreground")}><Linkify text={l.text} /></span>)}
       </div>
       <div className="flex items-center gap-2 border-t border-border p-2">
         <span className="font-mono text-xs text-accent">$</span>

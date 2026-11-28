@@ -42,7 +42,7 @@ export function FileViewer() {
       </div>
       <div className="min-h-0 flex-1">
         {!data ? <div className="p-3 text-xs text-muted">Loading…</div> : hasDiff
-          ? <DiffEditor theme="vs-dark" original={data.original} modified={data.modified} language={langFor(openFile.path)} options={opts} />
+          ? <DiffEditor keepCurrentOriginalModel keepCurrentModifiedModel theme="vs-dark" original={data.original} modified={data.modified} language={langFor(openFile.path)} options={opts} />
           : <Editor theme="vs-dark" value={data.modified} language={langFor(openFile.path)} options={opts} />}
       </div>
     </div>

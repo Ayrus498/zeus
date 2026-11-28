@@ -1,0 +1,4 @@
+# Document conversion (attachments: PDF, Word, PowerPoint, Excel...). Optional: not part of the package's venv.
+# Zeus-Agent installs it on first use into ~/.local/share/zeus/docs-packages (see app/documents/service.py).
+markitdown[pdf,docx,pptx,xlsx,xls]>=0.1.4
+lxml>=5.3,<6.2            # lxml 6.2.0 drops the w: prefixes when MarkItDown re-serialises a .docx, so every Word attachment fails (tests/documents)

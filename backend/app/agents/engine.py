@@ -14,7 +14,8 @@ from ..core.database import Database, now
 from ..memory import project_memory as memory
 from ..modelconnectors.base import Connector, ConnectorError
 from ..toolchain.engine import ToolContext, ToolEngine, ollama_tools
-from .prompts import CHAT_PROMPT, SYSTEM_PROMPT
+from .prompts import CHAT_PROMPT, NO_FOLDER_NOTE, SYSTEM_PROMPT
+from .usagelog import UsageLog
 from ..memory import summary as summary_mod
 from .modelprefs import Prefs, build_prefs, est_tokens, plan_context, prepare_messages
 from .rescue import find_printed_file, find_printed_files
@@ -24,9 +25,12 @@ from ..toolchain.toolparse import extract_tool_calls, looks_fabricated_tool_outp
 
 
 class AgentSpec:
-    def __init__(self, name="coder", system_prompt=SYSTEM_PROMPT, tools=None):
+    def __init__(self, name="coder", system_prompt=SYSTEM_PROMPT, tools=None, persona="", skills_note="", allowed=None):
         self.name, self.system_prompt = name, system_prompt
         self.tools = tools if tools is not None else ollama_tools()
+        self.persona = persona                 # an agent's own instructions: added to every reply
+        self.skills_note = skills_note         # which skills exist: only added when the reply may call tools
+        self.allowed = allowed                 # None: every tool; otherwise the names this agent may call
 
 
 _ZMARK = re.compile(r"^<!--zeus:[^>]*-->\n?")      # bookkeeping line on mission/feedback messages; the model never needs to see it
@@ -35,13 +39,19 @@ _ZMARK = re.compile(r"^<!--zeus:[^>]*-->\n?")      # bookkeeping line on mission
 class AgentEngine:
     def __init__(self, db: Database, provider: Connector, tools: ToolEngine):
         self.db, self.provider, self.tools = db, provider, tools
+        self.usagelog = UsageLog(db)
 
     router = None      # optional AutoRouter; enables model == 'auto'
 
     def _history(self, session_id: int, spec: AgentSpec, project: dict, no_tools: bool = False) -> list[dict]:
         rows = self.db.q("SELECT * FROM messages WHERE session_id=? ORDER BY id", (session_id,))
-        sys_prompt = (CHAT_PROMPT if no_tools else spec.system_prompt).format(path=project["path"], name=project["name"])
-        sys_prompt += memory.prompt_block(project["path"])                                  # durable project notes (persistence/memory.py)
+        scratch = bool(project.get("scratch"))
+        sys_prompt = (CHAT_PROMPT if no_tools else spec.system_prompt).format(path="(no folder chosen yet)" if scratch else project["path"], name="(none)" if scratch else project["name"])
+        sys_prompt += spec.persona + ("" if no_tools else spec.skills_note)
+        if scratch:
+            sys_prompt += NO_FOLDER_NOTE
+        else:
+            sys_prompt += memory.prompt_block(project["path"])                              # durable project notes (persistence/memory.py)
         srow = self.db.one("SELECT summary, summary_msgs FROM sessions WHERE id=?", (session_id,)) or {}
         covered = int(srow.get("summary_msgs") or 0)
         if srow.get("summary") and covered:                                                 # the older part is replaced by its rolling summary
@@ -210,9 +220,11 @@ class AgentEngine:
             content, native_calls, usage = "", [], None
             await emit({"type": "model_loading", "model": model})
             first = True
+            t_start, t_first = time.monotonic(), None                      # (for the Token usage window: how long the first token and the whole answer took)
             async for chunk in self.provider.chat_stream(model, msgs, spec.tools if native else None, num_ctx, prefs.options, prefs.think):
                 if first:
                     first = False
+                    t_first = time.monotonic()
                     await emit({"type": "model_ready"})
                 m = chunk.get("message", {})
                 if m.get("content"):
@@ -234,7 +246,7 @@ class AgentEngine:
                 await emit({"type": "error", "message": "Stopped: the model kept repeating the same action. Try rephrasing, a larger model, or fewer constraints."})
                 return {"status": "loop_detected", "text": last_text, "wrote": wrote, "steps": steps}
             if usage:
-                await self._usage(session, usage, emit)
+                await self._usage(session, usage, emit, timing={"model": model, "started": t_start, "first": t_first, "ended": time.monotonic(), "ctx": num_ctx, "tool_calls": len(calls)})
             if not calls and tools_on and content and malformed < 2 and looks_like_tool_attempt(content):
                 # The model tried to call a tool but the call could not be parsed (e.g. invalid JSON in a big file).
                 # Don't end the run silently: tell it what went wrong and let it try again.
@@ -303,7 +315,9 @@ class AgentEngine:
                         args = {}
                 await emit({"type": "tool_call", "name": name, "args": args})
                 wrote = wrote or name in ("create_file", "edit_file")
-                if stuck:
+                if spec.allowed is not None and name not in spec.allowed:
+                    res = {"ok": False, "output": f"Blocked: the tool '{name}' is not available to this agent."}
+                elif stuck:
                     res = {"ok": False, "output": "You have repeated the same tool call several times without progress. Stop and summarize for the user what is blocking you."}
                 else:
                     res = await self.tools.execute(ctx, name, args)
@@ -349,11 +363,14 @@ class AgentEngine:
             return n - 2
         return 2 if recent[-14:].count(sig) >= 5 else 0
 
-    async def _usage(self, session, u, emit):
+    async def _usage(self, session, u, emit, timing=None):
         pin, pout = u.get("prompt_eval_count", 0) or 0, u.get("eval_count", 0) or 0
         dur = (u.get("eval_duration") or 0) / 1e9
         self.db.x("UPDATE sessions SET input_tokens=input_tokens+?, output_tokens=output_tokens+? WHERE id=?", (pin, pout, session["id"]))
         row = self.db.one("SELECT input_tokens,output_tokens FROM sessions WHERE id=?", (session["id"],))
+        if timing:
+            self.usagelog.record(session["id"], model=timing["model"], usage=u, started=timing["started"], first=timing["first"],
+                                 ended=timing["ended"], ctx=timing["ctx"], tool_calls=timing["tool_calls"])
         if self.on_change:
             self.on_change(session["id"])
         await emit({"type": "usage", "prompt_tokens": pin, "output_tokens": pout,

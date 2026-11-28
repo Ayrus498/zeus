@@ -67,9 +67,11 @@ class Api:
     async def close(self):
         await self.http.aclose()
 
-    async def req(self, method: str, path: str, *, json_body: Any = None, params: dict | None = None, content: bytes | None = None) -> Any:
+    async def req(self, method: str, path: str, *, json_body: Any = None, params: dict | None = None, content: bytes | None = None,
+                  timeout: float | None = None) -> Any:
         try:
-            r = await self.http.request(method, path, json=json_body, params=params, content=content)
+            r = await self.http.request(method, path, json=json_body, params=params, content=content,
+                                        **({"timeout": timeout} if timeout else {}))
         except httpx.HTTPError as e:
             raise ApiError(f"cannot reach the Zeus-Agent backend: {type(e).__name__}") from e
         if r.status_code >= 400:

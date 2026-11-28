@@ -14,6 +14,14 @@ def router(ctx) -> APIRouter:
         """Which attachment types Zeus-Agent can turn into Markdown, and whether MarkItDown is installed."""
         return convert_service.info()
 
+    @r.post("/api/convert/install")
+    async def convert_install():
+        """Download the document converter once (it is not part of the package). The caller asks the user first: it is about 350 MB."""
+        try:
+            return await convert_service.install()
+        except convert_service.ConvertError as e:
+            raise HTTPException(e.status, e.message)
+
     @r.post("/api/convert")
     async def convert_file(request: Request, filename: str):
         """Convert an uploaded document (raw request body) to Markdown with MarkItDown, in an isolated subprocess.

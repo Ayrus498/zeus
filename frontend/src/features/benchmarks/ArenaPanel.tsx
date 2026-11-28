@@ -52,7 +52,7 @@ export function QuantTable({ quants, best }: { quants: ArenaQuant[]; best?: stri
 }
 
 function ModelRow({ m, ctx, activity }: { m: ArenaModel; ctx: number; activity: ArenaActivity }) {
-  const { pullModel, engine } = useApp();
+  const { pullModel } = useApp();
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<ArenaFit | null>(null);
   const [busy, setBusy] = useState(false);
@@ -66,7 +66,6 @@ function ModelRow({ m, ctx, activity }: { m: ArenaModel; ctx: number; activity: 
   useEffect(() => setDetail(null), [ctx]);
   const canPull = !!m.ollama?.local && !!m.fit && m.fit.where !== "no";
   const hf = m.repo ? `https://huggingface.co/${m.repo}` : null;
-  const gguf = `https://huggingface.co/models?search=${encodeURIComponent(m.name + " gguf")}`;
   return (
     <div className="border-b border-border/50 last:border-b-0" data-testid={`arena-row-${m.name}`}>
       <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full cursor-pointer items-center gap-2 px-2 py-1.5 text-left text-xs hover:bg-surface-2/60">
@@ -89,11 +88,10 @@ function ModelRow({ m, ctx, activity }: { m: ArenaModel; ctx: number; activity: 
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {m.ollama && (m.ollama.local
               ? <><code className="rounded border border-border bg-surface px-2 py-1 font-mono">ollama pull {m.ollama.tag}</code><CopyButton getText={() => `ollama pull ${m.ollama!.tag}`} />
-                  {canPull && engine() === "ollama" && <Button size="sm" disabled={busy} onClick={() => { setBusy(true); void pullModel(m.ollama!.tag).finally(() => setBusy(false)); }}><Download size={11} /> Download with Ollama</Button>}</>
+                  {canPull && <Button size="sm" disabled={busy} onClick={() => { setBusy(true); void pullModel(m.ollama!.tag).finally(() => setBusy(false)); }}><Download size={11} /> Download with Ollama</Button>}</>
               : <Chip title="Ollama lists this model without local sizes: it is cloud-hosted or very large">listed on Ollama (no local size)</Chip>)}
             {!m.ollama && <Chip title="Not found in the Ollama library under this name">not on Ollama</Chip>}
             {hf && <ExternalLink href={hf}>Hugging Face</ExternalLink>}
-            <ExternalLink href={gguf}>find GGUF files (llama.cpp)</ExternalLink>
           </div>
         </div>)}
     </div>

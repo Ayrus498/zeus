@@ -1,12 +1,13 @@
 import { api } from "../../services/api";
 import { useApp } from "../../stores/app";
 import { fmtCtx } from "../../lib/utils";
-import type { ContextInfo, EngineId, Mode } from "../../services/types";
+import type { ContextInfo, Mode } from "../../services/types";
 import type { RightTab } from "../../stores/app";
+import { showUsageWindow } from "../usage/showUsageWindow";
 
 /** Slash commands of the prompt box. Each one either opens the matching part of the interface or shows its result in the conversation. */
 export interface Cmd {
-  name: string; aliases?: string[]; group: "Memory" | "Conversation" | "Models" | "Panels"; desc: string;
+  name: string; aliases?: string[]; group: "Memory" | "Conversation" | "Models" | "Panels" | "Skills"; desc: string;
   args?: string;                      // shown as a hint
   required?: boolean;                 // the argument is mandatory: choosing the command from the menu waits for it instead of running
   run?: (arg: string) => void | Promise<void>;
@@ -73,16 +74,9 @@ export const COMMANDS: Cmd[] = [
   } },
   { name: "think", group: "Conversation", desc: "Auto mode: use the reasoning model for this prompt", insert: "/think " },
   { name: "code", group: "Conversation", desc: "Auto mode: use the coding model for this prompt", insert: "/code " },
-  { name: "engine", group: "Models", args: "[ollama|llamacpp|help]", desc: "Choose what runs the models: Ollama or llama.cpp", async run(arg) {
-    const a = arg.trim().toLowerCase().replace(/[.\s-]/g, "");
-    if (a === "help") return app().setEngineHelpOpen(true);
-    if (a === "ollama" || a === "llamacpp" || a === "llama") { await app().setEngine((a === "llama" ? "llamacpp" : a) as EngineId); return show(`Engine: ${app().engine() === "llamacpp" ? "llama.cpp" : "Ollama"}`, undefined, { tone: "ok" }); }
-    const cur = app().engine();
-    show("Engine", `This conversation runs on **${cur === "llamacpp" ? "llama.cpp" : "Ollama"}**.`, { actions: [{ label: "Use Ollama", cmd: "/engine ollama" }, { label: "Use llama.cpp", cmd: "/engine llamacpp" }, { label: "Help me choose", cmd: "/engine help" }] });
-  } },
-  { name: "llamacpp", aliases: ["llama"], group: "Models", desc: "llama.cpp window: models, server path, downloads", run() { app().setLlamaOpen(true); } },
   { name: "models", group: "Models", desc: "Open the Models window", run() { app().openModels(); } },
   { name: "best", aliases: ["benchmarks"], group: "Models", desc: "Which model is best for each job, with benchmarks and fit for your hardware", run() { app().openModels("arena"); } },
+  { name: "tokens", aliases: ["usage"], group: "Panels", desc: "Open the Token usage window: tokens, response latency and processing time, for any conversation", async run() { await showUsageWindow(); } },
   { name: "permissions", aliases: ["perm"], group: "Panels", args: "[read_only|approval|trusted]", desc: "What Zeus-Agent may do in this project", async run(arg) {
     const m = arg.trim().toLowerCase().replace("-", "_") as Mode;
     if (arg.trim() && !MODES.includes(m)) return fail("Use /permissions read_only, approval or trusted.");

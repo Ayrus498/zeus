@@ -120,7 +120,7 @@ def test_unload_reports_error(client):
 @pytest.mark.parametrize("url,ok", [
     ("https://ollama.com/download", True), ("https://ollama.com/library/qwen3", True), ("https://docs.ollama.com/", True),
     ("https://github.com/ollama/ollama/blob/main/docs/linux.md", True),
-    ("https://github.com/ggml-org/llama.cpp/releases", True), ("https://huggingface.co/Qwen/Qwen3-8B-GGUF", True), ("https://huggingface.co/models?search=qwen+gguf", True),
+    ("https://github.com/ggml-org/llama.cpp/releases", False), ("https://huggingface.co/Qwen/Qwen3-8B-GGUF", True), ("https://huggingface.co/models?search=qwen+gguf", True),
     ("https://freellmarena.com", True), ("https://github.com/Ayrus498/zeus", True), ("https://zeus-agent.web.app/", True),
     ("https://github.com/ggml-orgevil/x", False), ("https://github.com/Ayrus498/zeus-evil", False), ("https://github.com/someone-else/repo", False),
     ("https://huggingface.co.evil.com/x", False), ("https://freellmarena.com.evil.io", False), ("https://evil.com/huggingface.co", False),

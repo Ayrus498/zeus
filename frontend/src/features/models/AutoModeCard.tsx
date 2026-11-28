@@ -6,6 +6,7 @@ import { api } from "../../services/api";
 import { useApp } from "../../stores/app";
 import { cn, fmtBytes } from "../../lib/utils";
 import type { AutoPlan, AutoPreview, AutoRole } from "../../services/types";
+import { useNoun } from "../../lib/words";
 
 const ROLE_LABEL = { code: "Coding & agent work", think: "Thinking & analysis" } as const;
 const ROLE_HINT = {
@@ -39,6 +40,7 @@ function RoleRow({ role, info, pin, candidates, onPin }: {
 
 export function AutoModeCard() {
   const { overview, session, setModel, project, pullModel, toast } = useApp();
+  const noun = useNoun();
   const [plan, setPlan] = useState<AutoPlan | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [text, setText] = useState("");
@@ -60,7 +62,7 @@ export function AutoModeCard() {
   return (
     <section className="rounded-lg border border-accent/40 bg-accent/5 p-3" data-testid="auto-card">
       <div className="flex items-center gap-2"><Sparkles size={14} className="text-accent" /><span className="text-sm font-medium">Auto mode</span>
-        {isAuto ? <span className="rounded bg-ok/15 px-1.5 py-0.5 text-[10px] text-ok">on for this session</span>
+        {isAuto ? <span className="rounded bg-ok/15 px-1.5 py-0.5 text-[10px] text-ok">on for this {noun}</span>
           : <Button size="sm" className="ml-auto" disabled={!project} title={project ? "Let Zeus-Agent choose the model for each prompt" : "Open a project first"} onClick={() => void setModel("auto")}>Use Auto</Button>}</div>
       <p className="mt-1 text-[11px] text-muted">Zeus-Agent picks a coding or a reasoning model for each prompt from what is installed, using what it knows about each model, what fits your GPU/RAM and what is already loaded.
         The choice is made once per prompt and shown in the chat. Start a prompt with <span className="font-mono">/think</span> or <span className="font-mono">/code</span> to force one.</p>

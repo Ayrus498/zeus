@@ -27,27 +27,15 @@ def _heading(s: str) -> Text:
     return Text(s.upper(), style=f"bold {PURPLE}")
 
 
-ENGINE_LABEL = {"ollama": "Ollama", "llamacpp": "llama.cpp"}
-
-
 def session_rows(st: dict) -> list[tuple[str, str | Text]]:
-    eng = st.get("engine") or "ollama"
-    ei = (st.get("engines") or {}).get(eng) or {}
     ol = st.get("ollama") or {}
-    ok = bool(ei.get("available")) if ei else bool(ol.get("connected"))
-    ver = ei.get("version") if ei else ol.get("version")
-    if eng == "llamacpp":
-        srv = ei.get("server") or {}
-        state = f"loaded: {srv['model']}" if srv.get("running") else "loads when you chat" if ok else "llama-server not found"
-        conn = Text(state, style="green3" if ok else "red3")
-    else:
-        conn = Text("connected", style="green3") if ok else Text("not connected", style="red3")
-        if ok and ver:
-            conn.append(f" · v{ver}", style=DIM)
+    ok, ver = bool(ol.get("connected")), ol.get("version")
+    conn = Text("connected", style="green3") if ok else Text("not connected", style="red3")
+    if ok and ver:
+        conn.append(f" · v{ver}", style=DIM)
     model = st.get("model") or "none selected"
-    return [("Engine", Text(ENGINE_LABEL.get(eng, eng), style="bold")),
-            ("Model", model), ("Context", fmt_ctx(st.get("ctx"))), ("Permissions", MODE_LABEL.get(st.get("perm"), st.get("perm") or "?")),
-            ("Project", short_path(st.get("project_path") or "?", 44)), (ENGINE_LABEL.get(eng, eng), conn)]
+    return [("Model", model), ("Context", fmt_ctx(st.get("ctx"))), ("Permissions", MODE_LABEL.get(st.get("perm"), st.get("perm") or "?")),
+            ("Project", short_path(st.get("project_path") or "?", 44)), ("Ollama", conn)]
 
 
 def device_rows(about: dict | None) -> list[tuple[str, str | Text]]:
@@ -75,7 +63,7 @@ def banner(st: dict, about: dict | None, width: int, color: bool = True) -> Rend
     version = (about or {}).get("version") or st.get("version") or ""
     mark = logo_text() if color else Text("\n".join(BOLT), style=f"bold {PURPLE}")
     left = Group(mark, Text(""), Text("Zeus-Agent", style=f"bold {PURPLE}"), Text("local coding agent", style=DIM),
-                 Text("powered by " + ("llama.cpp" if st.get("engine") == "llamacpp" else "Ollama"), style=DIM))
+                 Text("powered by Ollama", style=DIM))
     right = info_panel(st, about)
     if width >= 96:
         grid = Table.grid(expand=True, padding=(0, 3))
@@ -92,7 +80,7 @@ def banner(st: dict, about: dict | None, width: int, color: bool = True) -> Rend
 
 
 TIPS = [
-    ("/help", "all commands"), ("/engine", "Ollama or llama.cpp"), ("/settings", "models, endpoint, about"), ("/model", "switch model"),
+    ("/help", "all commands"), ("/settings", "models, endpoint, about"), ("/model", "switch model"),
     ("/ollama-ctx", "context size"), ("/permissions", "what Zeus-Agent may do"), ("/project", "change folder"), ("/shell ls", "run a command here"),
 ]
 

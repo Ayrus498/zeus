@@ -36,3 +36,8 @@ body { background: var(--color-background); color: var(--color-foreground); font
 .prose-zeus pre code { font-family: var(--font-mono); background: transparent; }
 .prose-zeus a { color: var(--color-accent); text-decoration: underline; }
 .prose-zeus table { border-collapse: collapse; } .prose-zeus th, .prose-zeus td { border: 1px solid var(--color-border); padding: 2px 8px; }
+
+/* the moving bar of an unknown-length wait (loading a model into memory) */
+@keyframes zeus-indeterminate { 0% { left: -35%; } 100% { left: 100%; } }
+.zeus-indeterminate { animation: zeus-indeterminate 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .zeus-indeterminate { animation: none; left: 0; width: 100%; opacity: .5; } }

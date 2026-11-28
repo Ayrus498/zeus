@@ -26,31 +26,24 @@ class PermUpdate(BaseModel):
     custom: dict | None = None
 
 class SessionCreate(BaseModel):
-    project_id: int
+    project_id: int | None = None      # None: a chat with no folder yet
     title: str | None = None
     model: str | None = None
     num_ctx: int | None = None
-    engine: str | None = None
+    agent: str | None = None            # slug of a saved agent (persona) to start the chat with
 
 class SessionPatch(BaseModel):
     title: str | None = None
     model: str | None = None
     num_ctx: int | None = None
-    engine: str | None = None
-
-class EngineReq(BaseModel):
-    engine: str
-    session_id: int | None = None
-
-class LlamaModelReq(BaseModel):
-    model: str
-
-class LlamaDownload(BaseModel):
-    repo: str
-    file: str
 
 class ModelReq(BaseModel):
     model: str
+
+
+class ModelLoadReq(BaseModel):
+    model: str
+    num_ctx: int | None = None
 
 class UrlReq(BaseModel):
     url: str
@@ -74,3 +67,15 @@ class SettingsUpdate(BaseModel):
     ollama_url: str | None = None
     default_model: str | None = None
     default_num_ctx: int | None = None
+
+
+class KitItemIn(BaseModel):
+    """An agent or a skill to save (see workspace/agentkit.py)."""
+    scope: str = "user"                 # 'user' (every project) or 'project'
+    project_id: int | None = None
+    name: str
+    description: str = ""
+    instructions: str
+    model: str | None = None            # agents only
+    tools: list[str] = []               # agents only
+    overwrite: bool = False

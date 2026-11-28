@@ -41,7 +41,7 @@ def router(ctx) -> APIRouter:
                     raise HTTPException(400, f"{v} is not installed")
                 db.set_setting(f"auto_{role}_model", v)
             elif role in b.clear:
-                db.x("DELETE FROM settings WHERE key=?", (f"auto_{role}_model",))
+                db.delete_setting(f"auto_{role}_model")
         zfiles.write_home()
         return auto.pins()
 

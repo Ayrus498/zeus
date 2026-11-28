@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowUp, FileText, Loader2, Paperclip, Play, Square, X } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Select } from "../../components/ui/select";
+import { ConfirmDialog, type ConfirmRequest } from "../../components/ui/confirm";
 import { useApp } from "../../stores/app";
 import { cn } from "../../lib/utils";
 import { api } from "../../services/api";
 import { ContextChip } from "../memory/ContextChip";
 import { SlashMenu } from "../commands/SlashMenu";
-import { findCommand, matchCommands, runSlash } from "../commands/commands";
+import { findCommand, matchCommands, runSlash, type Cmd } from "../commands/commands";
 
 const MAX_DOC = 200_000;                      // Markdown attached directly
 const MAX_UPLOAD = 25 * 1024 * 1024;          // documents converted by MarkItDown
@@ -23,23 +24,44 @@ export function PromptInput() {
   const file = useRef<HTMLInputElement>(null);
   const [exts, setExts] = useState<string[]>(FALLBACK_EXT);
   const [converting, setConverting] = useState<string | null>(null);
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   useEffect(() => { api.convertFormats().then((f) => setExts(f.formats.map((x) => x.ext))).catch(() => { /* keep fallback */ }); }, []);
-  const { running, sendPrompt, sendMission, stop, session, project, ollama, attachment, setAttachment, toast, engines, engine } = useApp();
+  const { running, sendPrompt, sendMission, stop, session, project, ollama, attachment, setAttachment, toast } = useApp();
   const noModel = !session?.model;
-  const eng = engine();
-  const engInfo = engines?.engines.find((e) => e.id === eng);
-  const engineOk = engInfo ? engInfo.available : !!ollama?.connected;             // the engine of this conversation, not always Ollama
-  const engineName = eng === "llamacpp" ? "llama.cpp" : "Ollama";
+  const engineOk = !!ollama?.connected;
+  const engineName = "Ollama";
   const disabled = !project || noModel || !engineOk;
   const [slashIdx, setSlashIdx] = useState(0);
   const [slashOff, setSlashOff] = useState(false);
   const typedCmd = text.startsWith("/") && !text.includes("\n") && !attachment;
   const hasArg = /^\/\S*\s/.test(text);
-  const matches = typedCmd && !hasArg ? matchCommands(text) : [];
+  const skills = useApp((s) => s.skills);
+  const skillCmds: Cmd[] = skills.map((k) => ({ name: k.slug, group: "Skills", desc: k.description || k.name, args: "<what to do>", required: true }));
+  const q = text.slice(1).toLowerCase();
+  const matches = typedCmd && !hasArg ? [...matchCommands(text), ...skillCmds.filter((c) => c.name.startsWith(q))] : [];
   const menuOpen = matches.length > 0 && !slashOff;
   const argHint = typedCmd && hasArg ? findCommand(text.slice(1).split(/\s+/)[0]) : undefined;
   useEffect(() => { setSlashIdx(0); setSlashOff(false); }, [text]);
   const isAuto = session?.model === "auto";
+  // While the chosen model is still being loaded you can type, but Enter waits: the message is queued and sent when the model is ready.
+  const modelLoad = useApp((s) => s.modelLoad);
+  const loading = modelLoad?.phase === "loading" || modelLoad?.phase === "unloading";
+  const [queued, setQueued] = useState<{ text: string; sid?: number; run: () => void } | null>(null);
+  useEffect(() => {
+    if (!queued) return;
+    if (queued.sid !== session?.id) { setQueued(null); return; }                // typed in another conversation: never send it into this one
+    if (!modelLoad || modelLoad.phase === "ready") { const q = queued; setQueued(null); q.run(); }
+    else if (modelLoad.phase === "error") {
+      toast(`${modelLoad.model} could not be loaded (${modelLoad.error ?? "unknown error"}). Your message was not sent: it is back in the box.`, "error");
+      setText((t) => t || queued.text); setQueued(null);
+    }
+  }, [queued, modelLoad]);                                                    // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setQueued(null), [session?.id]);
+  const deliver = (typed: string, run: () => void) => {
+    if (!loading) { run(); setText(""); return; }
+    if (queued) { toast("A message is already waiting for the model to load.", "info"); return; }
+    setQueued({ text: typed, sid: session?.id, run }); setText("");
+  };
 
   const attach = async (f: File | undefined | null) => {
     if (!f) return;
@@ -65,6 +87,19 @@ export function PromptInput() {
       if (r.truncated) toast(`"${r.source}" is long: only the first ${MAX_DOC / 1000} KB of its Markdown will be used.`, "info");
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
+      if (/document converter\) is not installed/.test(msg)) {                // first use: ask, download once, then convert
+        setConfirmReq({
+          title: "Download the document converter?", confirmLabel: "Download",
+          description: `Attaching ${f.name} needs MarkItDown, which is not part of the installed package. Zeus-Agent can download it once (about 350 MB, needs the network) and keeps it in your user folder.`,
+          onConfirm: async () => {
+            setConverting("the document converter");
+            try { await api.convertInstall(); } catch (err) { toast(err instanceof Error ? err.message : String(err), "error"); setConverting(null); return; }
+            setConverting(null);
+            await attach(f);
+          },
+        });
+        return;
+      }
       toast(/^Could not convert/.test(msg) ? msg : `Could not convert "${f.name}": ${msg}`, "error");
     } finally { setConverting(null); }
   };
@@ -74,16 +109,23 @@ export function PromptInput() {
   };
   const submit = () => {
     const typed = text.trim();
+    const sk = !attachment ? typed.match(/^\/(\S+)\s*([\s\S]*)$/) : null;
+    const skill = sk ? skills.find((k) => k.slug === sk[1]) : undefined;
+    if (skill && sk) {                                                          // /<skill> <request>: the skill's instructions go with this request
+      if (running) return;
+      if (disabled) { toast(!project ? "Open a project first." : noModel ? "Select a model first." : `${engineName} is not available. Start it with ollama serve, or see zeus-agent.web.app`, "error"); return; }
+      deliver(typed, () => sendPrompt(sk[2].trim() || `Apply the "${skill.name}" skill to the current task.`, skill.slug)); return;
+    }
     if (typed.startsWith("/") && !attachment) {                               // a command runs even without a model or while Zeus-Agent works
-      void runSlash(typed).then((handled) => { if (handled) setText(""); else if (!running && !disabled) { sendPrompt(typed); setText(""); } });
+      void runSlash(typed).then((handled) => { if (handled) setText(""); else if (!running && !disabled) deliver(typed, () => sendPrompt(typed)); });
       return;
     }
     if (running) return;
-    if (disabled) { toast(!project ? "Open a project first." : noModel ? "Select a model first (or type / for commands)." : `${engineName} is not available. Type /engine for help.`, "error"); return; }
-    if (attachment) { sendMission({ note: text.trim(), rounds: Number(rounds), verifier }); setText(""); return; }
+    if (disabled) { toast(!project ? "Open a project first." : noModel ? "Select a model first (or type / for commands)." : `${engineName} is not available. Start it with ollama serve, or see zeus-agent.web.app`, "error"); return; }
+    if (attachment) { const note = text.trim(), n = Number(rounds), v = verifier; deliver(note, () => sendMission({ note, rounds: n, verifier: v })); return; }
     const t = text.trim();
     if (!t) return;
-    sendPrompt(t); setText("");
+    deliver(t, () => sendPrompt(t));
   };
   const canSend = !disabled && !converting && (!!attachment || !!text.trim());
   return (
@@ -92,6 +134,12 @@ export function PromptInput() {
         onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDrag(true); } }}
         onDragLeave={() => setDrag(false)}
         onDrop={(e) => { e.preventDefault(); setDrag(false); void attach(e.dataTransfer.files[0]); }}>
+        {queued && (
+          <div className="mb-2 flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 p-2 text-xs" data-testid="queued-chip" role="status">
+            <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
+            <span className="min-w-0 flex-1 truncate">Waiting for <span className="font-medium">{modelLoad?.model ?? "the model"}</span> to load, then sending: <span className="text-muted">{queued.text || "(attached document)"}</span></span>
+            <button className="shrink-0 cursor-pointer text-muted hover:text-foreground" data-testid="queued-cancel" onClick={() => { setText((t) => t || queued.text); setQueued(null); }}>Cancel</button>
+          </div>)}
         {converting && (
           <div className="mb-2 flex items-center gap-2 rounded-lg border border-border bg-surface-2/60 p-2 text-xs" data-testid="converting-chip" role="status">
             <Loader2 size={14} className="animate-spin text-accent" />Converting <span className="font-medium">{converting}</span> to Markdown with MarkItDown…</div>)}
@@ -151,6 +199,7 @@ export function PromptInput() {
               : <Button size="icon" onClick={submit} disabled={!canSend} aria-label="Send"><ArrowUp size={16} /></Button>}
         </div>
       </div>
+      <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(null)} />
     </div>
   );
 }

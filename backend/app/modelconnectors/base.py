@@ -1,8 +1,7 @@
 """The contract between Zeus-Agent and a model engine ("connector"): what the agent loop, the download manager and the API rely on.
 
-Today there are two connectors, `ollama/` and `llamacpp/`; the registry (`registry.py`) holds them and picks one per conversation. A new engine (vLLM, LM Studio, an
-OpenAI-compatible server, ...) is a new subpackage `modelconnectors/<name>/` whose provider class offers the methods below, and a line in the registry. Nothing else
-in the project needs to know which engine runs a conversation.
+Today there is one connector, `ollama/` (Zeus-Agent is focused on Ollama). The agent loop and the API talk to this contract, not to Ollama directly, so another engine
+would be a new subpackage `modelconnectors/<name>/` whose provider class offers the methods below.
 
 The rules of the contract
   * Messages go in as Ollama-style dicts ({"role", "content", "tool_calls"?, "tool_name"?}); a connector translates them for its engine.
@@ -38,6 +37,8 @@ class Connector(Protocol):
     async def running(self) -> list[dict]: ...
 
     async def unload(self, name: str | None = None) -> None: ...
+
+    async def load(self, name: str, num_ctx: int | None = None) -> None: ...
 
     async def delete(self, name: str) -> Any: ...
 

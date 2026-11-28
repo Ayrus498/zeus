@@ -26,8 +26,7 @@ VERSION = 1
 UID_RE = re.compile(r"^[0-9a-f]{32}$")
 MAX_SESSION_BYTES = 64 * 1024 * 1024
 ROLES = {"user", "assistant", "tool", "system"}
-SETTING_KEYS = ("ollama_url", "default_model", "default_num_ctx", "auto_code_model", "auto_think_model", "engine", "model_ollama", "model_llamacpp", "llamacpp")
-JSON_KEYS = ("llamacpp",)          # settings that are structured: stored as a JSON object in settings.json, as text in the database
+SETTING_KEYS = ("ollama_url", "default_model", "default_num_ctx", "auto_code_model", "auto_think_model")
 DEBOUNCE_S = 1.0
 
 PROJECT_README = """# .zeus
@@ -106,7 +105,7 @@ class ZeusFiles:
                         ms[k] = json.loads(ms[k])
                     except Exception:
                         ms[k] = [] if k != "plan" else {}
-            doc = {"version": VERSION, "missions": missions, "uid": s["uid"], "title": s["title"], "model": s["model"], "last_model": s["last_model"], "engine": s["engine"], "num_ctx": s["num_ctx"],
+            doc = {"version": VERSION, "missions": missions, "uid": s["uid"], "title": s["title"], "model": s["model"], "last_model": s["last_model"], "agent": s["agent"], "num_ctx": s["num_ctx"],
                    "summary": s["summary"], "summary_msgs": s["summary_msgs"], "summary_updated": s["summary_updated"],
                    "created": s["created"], "updated": s["updated"], "input_tokens": s["input_tokens"],
                    "output_tokens": s["output_tokens"], "messages": msgs}
@@ -170,16 +169,7 @@ class ZeusFiles:
     # ------------------------------------------------------------ user-level settings
     def write_home(self) -> None:
         try:
-            def val(k):
-                v = self.db.get_setting(k)
-                if k in JSON_KEYS and v:
-                    try:
-                        return json.loads(v)
-                    except ValueError:
-                        return None
-                return v
-
-            doc = {"version": VERSION, **{k: val(k) for k in SETTING_KEYS},
+            doc = {"version": VERSION, **{k: self.db.get_setting(k) for k in SETTING_KEYS},
                    "projects": [{"path": r["path"], "name": r["name"], "last_opened": r["last_opened"]}
                                 for r in self.db.q("SELECT path,name,last_opened FROM projects ORDER BY last_opened DESC")]}
             self.home.mkdir(parents=True, exist_ok=True)
@@ -200,8 +190,6 @@ class ZeusFiles:
         if isinstance(doc, dict):
             for k in SETTING_KEYS:
                 v = doc.get(k)
-                if k in JSON_KEYS and isinstance(v, dict):
-                    v = json.dumps(v)
                 if v not in (None, "") and self.db.get_setting(k) is None and isinstance(v, (str, int)):
                     if k == "ollama_url" and not str(v).startswith(("http://", "https://")):
                         continue
@@ -251,10 +239,10 @@ class ZeusFiles:
             return v[:limit] if isinstance(v, str) else default
         title = txt(doc.get("title"), "Restored session", 120) or "Restored session"
         created, updated = num(doc.get("created"), now()), num(doc.get("updated"), now())
-        sid = self.db.x("INSERT INTO sessions(project_id,title,model,num_ctx,created,updated,input_tokens,output_tokens,uid,last_model,engine) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        sid = self.db.x("INSERT INTO sessions(project_id,title,model,num_ctx,created,updated,input_tokens,output_tokens,uid,last_model,agent) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         (project_id, title, txt(doc.get("model")), int(num(doc.get("num_ctx"), 0)) or None, created, updated,
                          int(num(doc.get("input_tokens"))), int(num(doc.get("output_tokens"))), uid, txt(doc.get("last_model")),
-                         doc.get("engine") if doc.get("engine") in ("ollama", "llamacpp") else None))
+                         txt(doc.get("agent"), None, 48)))
         summ = txt(doc.get("summary"), None, 20000)
         if summ:                                    # a rolling summary of the first N messages (see agent/summary.py)
             n = int(num(doc.get("summary_msgs"), 0))

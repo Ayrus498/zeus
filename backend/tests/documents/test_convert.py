@@ -1,9 +1,11 @@
 import asyncio
 import io
 import json
+import os
 import subprocess
 import sys
 import zipfile
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -253,3 +255,60 @@ def test_worker_only_loads_the_allowed_converters():
               "OutlookMsgConverter", "DocumentIntelligenceConverter", "ContentUnderstandingConverter"}
     assert not banned & set(got["pdf"]) and not banned & set(got["txt"])
     assert "PlainTextConverter" not in got["pdf"] and "PlainTextConverter" in got["txt"]        # binary formats get no raw-bytes fallback
+
+
+# ---- the converter is installed on first use, not shipped in the package venv
+
+def _fake_pip(monkeypatch, tmp_path, ok=True):
+    """Stand-in for `pip install --target <dir>`: writes a markitdown dist-info (or fails like a network error)."""
+    calls = []
+
+    def run(cmd, **k):
+        calls.append(cmd)
+        if not ok:
+            return subprocess.CompletedProcess(cmd, 1, b"", b"ERROR: Could not find a version that satisfies markitdown\nNo matching distribution")
+        target = Path(cmd[cmd.index("--target") + 1])
+        (target / "markitdown-9.9.9.dist-info").mkdir(parents=True)
+        (target / "markitdown-9.9.9.dist-info" / "METADATA").write_text("Metadata-Version: 2.1\nName: markitdown\nVersion: 9.9.9\n")
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(service, "DOCS_DIR", tmp_path / "docs-packages")
+    monkeypatch.setattr(service.metadata, "version", lambda n: (_ for _ in ()).throw(service.metadata.PackageNotFoundError(n)))
+    monkeypatch.setattr(service.subprocess, "run", run)
+    return calls
+
+
+async def test_install_makes_the_converter_available_and_is_idempotent(monkeypatch, tmp_path):
+    calls = _fake_pip(monkeypatch, tmp_path)
+    assert service.markitdown_version() is None
+    i = await service.install()
+    assert i["installed"] and i["version"] == "9.9.9" and (tmp_path / "docs-packages").is_dir()
+    assert "--target" in calls[0] and str(service.DOCS_REQUIREMENTS) in calls[0]
+    await service.install()
+    assert len(calls) == 1                                                                 # already there: no second download
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith("docs-packages.")]      # no staging folder is left behind
+
+
+async def test_failed_install_reports_the_network_problem_and_leaves_nothing(monkeypatch, tmp_path):
+    _fake_pip(monkeypatch, tmp_path, ok=False)
+    with pytest.raises(ConvertError) as e:
+        await service.install()
+    assert e.value.status == 502 and "network" in e.value.message
+    assert not (tmp_path / "docs-packages").exists() and service.markitdown_version() is None
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith("docs-packages.")]
+
+
+def test_the_conversion_subprocess_sees_the_install_folder(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(service, "DOCS_DIR", tmp_path / "docs-packages")
+    monkeypatch.setattr(service.subprocess, "run", lambda cmd, **k: seen.update(k) or subprocess.CompletedProcess(cmd, 0, b'{"ok": true, "markdown": "x"}\n', b""))
+    service._run_worker("f", "pdf", 5)
+    assert str(tmp_path / "docs-packages") in seen["env"]["PYTHONPATH"].split(os.pathsep)
+
+
+def test_install_endpoint_and_not_installed_message(client, monkeypatch, tmp_path):
+    _fake_pip(monkeypatch, tmp_path)
+    r = client.post("/api/convert", params={"filename": "a.pdf"}, content=b"%PDF-1.4 x")
+    assert r.status_code == 503 and "document converter) is not installed" in r.json()["detail"]
+    j = client.post("/api/convert/install").json()
+    assert j["installed"] and j["install_mb"] > 0

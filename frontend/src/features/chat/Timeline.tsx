@@ -6,9 +6,11 @@ import { LocalCard } from "../commands/LocalCard";
 import { Markdown } from "./Markdown";
 import { useApp } from "../../stores/app";
 import { ApprovalCard } from "../permissions/ApprovalCard";
+import { WorkspaceCard } from "./WorkspaceCard";
 import { MissionCard } from "./MissionCard";
 import { CodeBox } from "../../components/ui/copy";
 import { useStickScroll } from "../../hooks/useStickScroll";
+import { Linkify } from "../tools/browser/Linkify";
 
 const ICONS: Record<string, typeof Terminal> = {
   list_files: FolderOpen, read_file: FileSearch, search_files: Search, create_file: FilePlus, edit_file: FileEdit,
@@ -53,7 +55,7 @@ const CommandCard = memo(function CommandCard({ item }: { item: Extract<Timeline
         <Terminal size={13} className="text-accent" /><span className="truncate">$ {item.command}</span>
         <span className={cn("ml-auto shrink-0", color)}>{item.status === "running" ? "running…" : `${item.status === "completed" ? "exit" : item.status} ${item.exitCode ?? ""}`}</span>
       </div>
-      {item.output && <CodeBox text={item.output}><pre ref={ref} className="max-h-60 overflow-auto whitespace-pre-wrap px-3 py-2 font-mono text-[12px] text-muted">{item.output}</pre></CodeBox>}
+      {item.output && <CodeBox text={item.output}><pre ref={ref} className="max-h-60 overflow-auto whitespace-pre-wrap px-3 py-2 font-mono text-[12px] text-muted"><Linkify text={item.output} /></pre></CodeBox>}
     </div>
   );
 });
@@ -81,21 +83,21 @@ function MissionBar() {
 }
 
 function WorkingIndicator() {
-  const { running, pending } = useApp();
+  const { running, pending, pendingWorkspace } = useApp();
   const reviewing = useApp((s) => s.timeline.some((i) => i.kind === "mission" && i.status === "reviewing"));
   if (!running) return null;
-  const waiting = pending.length > 0;
+  const waiting = pending.length > 0 || pendingWorkspace.length > 0;
   return (
     <div className="flex items-center gap-2 py-1 text-sm text-muted" role="status" aria-live="polite" data-testid="working-indicator">
       <Zap size={16} className={cn("text-accent", waiting ? "" : "animate-pulse")} />
-      <span>{waiting ? "Waiting for your approval" : reviewing ? "Reviewing the mission" : "Thunderstorm is approaching"}<Dots /></span>
+      <span>{pendingWorkspace.length ? "Waiting for you to choose a folder" : waiting ? "Waiting for your approval" : reviewing ? "Reviewing the mission" : "Thunderstorm is approaching"}<Dots /></span>
     </div>
   );
 }
 
 export function Timeline({ items }: { items: TimelineItem[] }) {
   const root = useRef<HTMLDivElement>(null);
-  const pendingCount = useApp((s) => s.pending.length);
+  const pendingCount = useApp((s) => s.pending.length + s.pendingWorkspace.length);
   // Follow the newest content only while the reader is at the bottom; scrolling up while Zeus-Agent writes stays where you put it.
   const { following, jump } = useStickScroll(() => root.current?.parentElement, [items, pendingCount], items.length > 0);
   useLayoutEffect(() => { if (items[items.length - 1]?.kind === "user") jump(); }, [items, jump]);     // you just sent something: go down
@@ -127,6 +129,7 @@ export function Timeline({ items }: { items: TimelineItem[] }) {
           {it.level === "error" && <AlertTriangle size={14} className="mt-0.5 shrink-0" />}{it.text}</div>;
       })}
       <ApprovalCard />
+      <WorkspaceCard />
       <WorkingIndicator />
       {!following && (
         <div className="pointer-events-none sticky bottom-2 flex justify-center">

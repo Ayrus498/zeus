@@ -130,6 +130,26 @@ class OllamaProvider:
         except Exception as e:
             raise OllamaError(f"cannot reach Ollama: {str(e) or type(e).__name__}")
 
+    async def load(self, model: str, num_ctx: int | None = None) -> None:
+        """Load the model into memory now (an empty /api/generate request) with the context window the chat will use, so the first prompt does not
+        wait for it. Returns when Ollama has it ready; raises OllamaError if it cannot (not installed, out of memory...)."""
+        body: dict = {"model": model, "prompt": "", "stream": False}
+        if num_ctx:
+            body["options"] = {"num_ctx": num_ctx}
+        try:
+            async with self._client(900.0) as c:
+                r = await c.post("/api/generate", json=body)
+                if r.status_code >= 400:
+                    try:
+                        msg = r.json().get("error", r.text)
+                    except Exception:
+                        msg = r.text
+                    raise OllamaError(msg or f"HTTP {r.status_code}")
+        except OllamaError:
+            raise
+        except Exception as e:
+            raise OllamaError(f"cannot reach Ollama: {str(e) or type(e).__name__}")
+
     async def unload(self, model: str) -> None:
         """Ask Ollama to free the model from memory now (keep_alive=0)."""
         try:

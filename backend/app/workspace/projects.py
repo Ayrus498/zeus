@@ -1,10 +1,12 @@
 from __future__ import annotations
 """Projects are references to real folders; Zeus-Agent never copies project content."""
+import json
 import os
 import subprocess
 from pathlib import Path
 
 from ..toolchain.permissions import IGNORE, PathViolation, resolve_in_workspace
+from ..core import config
 from ..core.database import Database, now
 
 
@@ -35,12 +37,27 @@ class ProjectManager:
 
     def add(self, path: str) -> dict:
         p = self.validate(path)
-        row = self.db.one("SELECT * FROM projects WHERE path=?", (str(p),))
+        if self.is_scratch(str(p)):
+            raise ProjectError("that is Zeus-Agent's own scratch folder: choose a folder of your own")
+        row = self.by_path(str(p))
         if row:
             self.db.x("UPDATE projects SET last_opened=? WHERE id=?", (now(), row["id"]))
             return self.get(row["id"])
         pid = self.db.x("INSERT INTO projects(name,path,last_opened) VALUES(?,?,?)", (p.name, str(p), now()))
         return self.get(pid)
+
+    def row(self, pid: int) -> dict | None:
+        """The bare database row (no access flags added, None when unknown), unlike `get`."""
+        return self.db.one("SELECT * FROM projects WHERE id=?", (pid,))
+
+    def by_path(self, path: str) -> dict | None:
+        return self.db.one("SELECT * FROM projects WHERE path=?", (path,))
+
+    def paths(self) -> list[str]:
+        return [r["path"] for r in self.db.q("SELECT path FROM projects")]
+
+    def set_permissions(self, pid: int, mode: str, custom: dict) -> None:
+        self.db.x("UPDATE projects SET permission_mode=?, custom_permissions=? WHERE id=?", (mode, json.dumps(custom), pid))
 
     def create(self, parent: str, name: str) -> dict:
         if not name or "/" in name or name in (".", "..") or "\x00" in name:
@@ -54,8 +71,22 @@ class ProjectManager:
         target.mkdir()
         return self.add(str(target))
 
+    @staticmethod
+    def is_scratch(path: str) -> bool:
+        try:
+            return Path(path).resolve() == config.SCRATCH_DIR.resolve()
+        except OSError:
+            return False
+
+    def scratch(self) -> dict:
+        """The hidden project that holds chats which have no folder yet (created on first use)."""
+        config.SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
+        row = self.db.one("SELECT * FROM projects WHERE path=?", (str(config.SCRATCH_DIR.resolve()),))
+        pid = row["id"] if row else self.db.x("INSERT INTO projects(name,path,last_opened) VALUES(?,?,?)", ("No folder yet", str(config.SCRATCH_DIR.resolve()), now()))
+        return self.get(pid)
+
     def list(self) -> list[dict]:
-        rows = self.db.q("SELECT * FROM projects ORDER BY last_opened DESC")
+        rows = [r for r in self.db.q("SELECT * FROM projects ORDER BY last_opened DESC") if not self.is_scratch(r["path"])]   # the scratch project is not a project to the user
         for r in rows:
             r["exists"] = Path(r["path"]).is_dir()
         return rows
@@ -64,6 +95,7 @@ class ProjectManager:
         r = self.db.one("SELECT * FROM projects WHERE id=?", (pid,))
         if not r:
             raise ProjectError("unknown project")
+        r["scratch"] = self.is_scratch(r["path"])
         r.update(self.access_info(Path(r["path"])) if Path(r["path"]).is_dir() else {"readable": False, "writable": False, "is_git": False})
         return r
 

@@ -7,5 +7,5 @@ __pycache__/
 .pytest_cache/
 src-tauri/gen/
 *.db
-packaging/wheelhouse/
+/build/
 e2e-report/

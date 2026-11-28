@@ -222,40 +222,6 @@ def quality_word(p: float) -> str:
     return "same as full" if p < 0.1 else "near-lossless" if p < 0.6 else "very small loss" if p < 1.6 else "small loss" if p < 3.5 else "noticeable loss" if p < 12 else "large loss"
 
 
-def gguf_fit(size_bytes: int, quant: str | None, hw: dict, ctx: int = 8192) -> dict:
-    """How a GGUF file of this size would run on this machine (same memory/speed model as `assess`; the parameter count is derived from the file size and its
-    quantization, and a dense model is assumed, so a mixture-of-experts model is usually faster than the estimate)."""
-    bpp = next((q[1] for q in QUANTS if q[0] == (quant or "").upper()), 0.606)
-    gb = size_bytes / 1e9
-    r = simulate({"b": max(gb / bpp, 0.1), "att": None, "kv": None, "pf": None, "fw": None, "w": None, "ctx": None}, hw, bpp, ctx)
-    r["verdict"] = verdict(r)
-    return r
-
-
-# which quantization to suggest when several fit: the usual balance of size and quality first
-QUANT_PREFERENCE = ["Q5_K_M", "Q4_K_M", "Q6_K", "Q5_K_S", "Q4_K_S", "Q8_0", "IQ4_XS", "Q4_0", "Q3_K_M", "Q3_K_L", "IQ3_M", "Q3_K_S"]
-
-
-def suggest_file(files: list[dict]) -> str | None:
-    """The file to download: of those that run entirely on the GPU the preferred quantization; otherwise Q4_K_M (or the smallest) among those that run at all.
-    `files` carry `file`, `size`, `quant`, `split`, `fit`. Split (multi-part) files are never suggested."""
-    single = [f for f in files if not f.get("split") and f.get("fit")]
-    def pick(pool):
-        for q in QUANT_PREFERENCE:
-            for f in pool:
-                if (f.get("quant") or "").upper() == q:
-                    return f["file"]
-        return min(pool, key=lambda f: f["size"])["file"] if pool else None
-    gpu = [f for f in single if f["fit"]["where"] == "gpu"]
-    if gpu:
-        return pick(gpu)
-    runs = [f for f in single if f["fit"]["where"] in ("split", "cpu")]
-    if not runs:
-        return None
-    q4 = [f for f in runs if (f.get("quant") or "").upper() == "Q4_K_M"]
-    return q4[0]["file"] if q4 else min(runs, key=lambda f: f["size"])["file"]
-
-
 def assess(hf: dict | None, hw: dict, ctx: int = 8192, detail: bool = False) -> dict | None:
     """Verdict for one model at Q4_K_M, plus (detail) every quantization level. None when the model's size is unknown."""
     if not hf:

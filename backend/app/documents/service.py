@@ -9,18 +9,25 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from importlib import metadata
 from pathlib import Path
 
-from ..core.config import MAX_FILE_BYTES
+from ..core.config import DATA_DIR, MAX_FILE_BYTES
 
 MAX_INPUT = 25 * 1024 * 1024
 MAX_MD_BYTES = 200_000                    # same cap as mission documents (see agent.mission.MAX_DOC_BYTES)
 TIMEOUT_S = 90
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+# MarkItDown and its stack (pandas, numpy, onnxruntime: about 350 MB) are not in the package's venv. They are installed on first use, with the
+# user's consent, into this folder, which only the conversion subprocess puts on its import path. The backend itself never imports them.
+DOCS_DIR = Path(os.environ.get("ZEUS_DOCS_DIR", DATA_DIR / "docs-packages"))
+DOCS_REQUIREMENTS = BACKEND_DIR / "requirements-docs.txt"
+INSTALL_TIMEOUT_S = 900
+_install_lock = asyncio.Lock()
 
 FORMATS: dict[str, str] = {
     "md": "Markdown", "markdown": "Markdown", "txt": "Plain text",
@@ -44,14 +51,49 @@ class ConvertError(Exception):
 
 def markitdown_version() -> str | None:
     try:
-        return metadata.version("markitdown")
+        return metadata.version("markitdown")                    # a developer venv that has it
     except metadata.PackageNotFoundError:
-        return None
+        pass
+    if DOCS_DIR.is_dir():
+        for d in metadata.distributions(path=[str(DOCS_DIR)]):
+            if (d.metadata["Name"] or "").lower() == "markitdown":
+                return d.version
+    return None
+
+
+NOT_INSTALLED = ("MarkItDown (the document converter) is not installed. Zeus-Agent can download it once (about 350 MB), or run:  "
+                 "pip install --target '{dir}' -r requirements-docs.txt")
+
+
+def _install_blocking() -> None:
+    DOCS_DIR.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix="docs-packages.", dir=DOCS_DIR.parent))
+    try:
+        p = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--target", str(stage),
+                            "-r", str(DOCS_REQUIREMENTS)], capture_output=True, timeout=INSTALL_TIMEOUT_S, stdin=subprocess.DEVNULL)
+        if p.returncode != 0:
+            tail = p.stderr.decode("utf-8", "replace").strip().splitlines()[-3:]
+            raise ConvertError(502, "Could not download the document converter (is there a network connection?): " + " ".join(tail))
+        if DOCS_DIR.exists():
+            shutil.rmtree(DOCS_DIR)
+        stage.rename(DOCS_DIR)                                   # the folder appears complete or not at all
+    except subprocess.TimeoutExpired:
+        raise ConvertError(504, f"Downloading the document converter took longer than {INSTALL_TIMEOUT_S // 60} minutes and was stopped.")
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+async def install() -> dict:
+    """Download MarkItDown into DOCS_DIR (idempotent; one install at a time). Needs the network once."""
+    async with _install_lock:
+        if markitdown_version() is None:
+            await asyncio.to_thread(_install_blocking)
+    return info()
 
 
 def info() -> dict:
     v = markitdown_version()
-    return {"installed": v is not None, "version": v, "max_bytes": MAX_INPUT,
+    return {"installed": v is not None, "version": v, "max_bytes": MAX_INPUT, "install_mb": 350,
             "formats": [{"ext": e, "label": l, "needs_markitdown": e not in _PASSTHROUGH} for e, l in FORMATS.items()]}
 
 
@@ -73,7 +115,7 @@ def _truncate(md: str) -> tuple[str, int]:
 
 
 def _run_worker(path: str, ext: str, timeout: int) -> dict:
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(BACKEND_DIR), "LANG": "C.UTF-8",
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": os.pathsep.join([str(BACKEND_DIR), str(DOCS_DIR)]), "LANG": "C.UTF-8",
            "HOME": tempfile.gettempdir(), "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": tempfile.gettempdir()}
     try:
         p = subprocess.run([sys.executable, "-m", "app.documents.worker", path, ext], cwd=BACKEND_DIR, env=env,
@@ -109,7 +151,7 @@ async def convert_bytes(data: bytes, filename: str, timeout: int = TIMEOUT_S) ->
             md = data.decode("latin-1")
     else:
         if markitdown_version() is None:
-            raise ConvertError(503, "MarkItDown is not installed. Install it with:  pip install 'markitdown[pdf,docx,pptx,xlsx,xls]'")
+            raise ConvertError(503, NOT_INSTALLED.format(dir=DOCS_DIR))
         fd, tmp = tempfile.mkstemp(prefix="zeus-convert-", suffix="." + ext)
         try:
             with os.fdopen(fd, "wb") as f:

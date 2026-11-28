@@ -1,14 +1,15 @@
 import { ConfirmDialog, type ConfirmRequest } from "../../components/ui/confirm";
 import { useState } from "react";
 import { SettingsMenu } from "../models/SettingsMenu";
-import { Check, FolderOpen, FolderPlus, Pencil, Plus, Trash2, Zap, X } from "lucide-react";
+import { Bot, Check, FolderOpen, FolderPlus, Pencil, Plus, Sparkles, Trash2, Zap, X } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
 import { useApp } from "../../stores/app";
 import { api } from "../../services/api";
 import { cn } from "../../lib/utils";
+import { displayTitle, useNoun } from "../../lib/words";
 
-function NewProjectDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function NewProjectDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { settings, createProject } = useApp();
   const [parent, setParent] = useState("");
   const [name, setName] = useState("");
@@ -32,9 +33,9 @@ function NewProjectDialog({ open, onClose }: { open: boolean; onClose: () => voi
 }
 
 export function ProjectsSidebar() {
-  const { projects, project, sessions, session, selectProject, addProjectFromPicker, removeProject, newSession, selectSession, renameSession, deleteSession, ollama, engines, engine } = useApp();
-  const llama = engine() === "llamacpp" ? engines?.engines.find((e) => e.id === "llamacpp") : undefined;
-  const engineOk = llama ? llama.available : !!ollama?.connected;
+  const noun = useNoun();
+  const { projects, project, sessions, session, selectProject, addProjectFromPicker, removeProject, setChatSetup, setKitOpen, selectSession, renameSession, deleteSession, ollama } = useApp();
+  const engineOk = !!ollama?.connected;
   const [creating, setCreating] = useState(false);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
@@ -42,9 +43,13 @@ export function ProjectsSidebar() {
   return (
     <aside className="flex h-full w-full flex-col border-r border-border bg-surface">
       <div className="flex items-center gap-2 px-4 pb-2 pt-3"><Zap className="text-accent" size={20} fill="currentColor" />
-        <div><div className="text-sm font-semibold tracking-wide">Zeus-Agent</div>
-          <div className="flex items-center gap-1 text-[11px] text-muted"><span className={cn("h-1.5 w-1.5 rounded-full", engineOk ? "bg-ok" : "bg-danger")} />{llama ? (llama.available ? "llama.cpp ready" : "llama.cpp not found") : ollama?.connected ? "Ollama connected" : "Ollama offline"}</div></div></div>
-      <div className="px-3 pb-2"><Button className="w-full" onClick={() => void newSession()} disabled={!project}><Plus size={15} /> New session</Button></div>
+        <div><button className="cursor-pointer text-sm font-semibold tracking-wide hover:text-accent" title="Start page" data-testid="go-welcome" onClick={() => useApp.getState().setView("welcome")}>Zeus-Agent</button>
+          <div className="flex items-center gap-1 text-[11px] text-muted"><span className={cn("h-1.5 w-1.5 rounded-full", engineOk ? "bg-ok" : "bg-danger")} />{ollama?.connected ? "Ollama connected" : "Ollama offline"}</div></div></div>
+      <div className="space-y-0.5 px-3 pb-2">
+        <Button className="w-full" onClick={() => setChatSetup({ projectId: project && !project.scratch ? project.id : null })} data-testid="sidebar-new-chat"><Plus size={15} /> New {noun}</Button>
+        <button className="flex w-full cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm hover:bg-surface-2" onClick={() => setKitOpen("agent")} data-testid="sidebar-new-agent"><Bot size={15} className="text-accent" />New agent</button>
+        <button className="flex w-full cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm hover:bg-surface-2" onClick={() => setKitOpen("skill")} data-testid="sidebar-skills"><Sparkles size={15} className="text-accent" />Skills</button>
+      </div>
 
       <div className="flex items-center justify-between px-4 pt-2 text-[11px] font-medium uppercase tracking-wide text-muted">Projects
         <span className="flex gap-0.5"><button title="Open existing folder" aria-label="Open folder" className="cursor-pointer rounded p-1 hover:bg-surface-2" onClick={() => void addProjectFromPicker()}><FolderOpen size={14} /></button>
@@ -60,7 +65,7 @@ export function ProjectsSidebar() {
         {!projects.length && <div className="px-2 py-3 text-xs text-muted">No projects yet. Open an existing folder or create a new one.</div>}
       </div>
 
-      <div className="px-4 pt-3 text-[11px] font-medium uppercase tracking-wide text-muted">Recent sessions</div>
+      <div className="px-4 pt-3 text-[11px] font-medium uppercase tracking-wide text-muted">Recent {noun}s</div>
       <div className="min-h-0 flex-1 overflow-auto px-2 py-1">
         {sessions.map((s) => (
           <div key={s.id} className={cn("group flex items-center gap-1 rounded-md px-2 py-1.5", session?.id === s.id ? "bg-surface-2" : "hover:bg-surface-2/60")}>
@@ -68,11 +73,11 @@ export function ProjectsSidebar() {
               <><input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { void renameSession(s.id, title); setEditing(null); } if (e.key === "Escape") setEditing(null); }} className="min-w-0 flex-1 rounded border border-border bg-background px-1 text-sm outline-none" />
                 <button aria-label="Save name" className="cursor-pointer" onClick={() => { void renameSession(s.id, title); setEditing(null); }}><Check size={13} /></button></>
             ) : (
-              <><button className="min-w-0 flex-1 cursor-pointer truncate text-left text-sm" onClick={() => void selectSession(s.id)} title={s.model ?? ""}>{s.title}</button>
+              <><button className="min-w-0 flex-1 cursor-pointer truncate text-left text-sm" onClick={() => void selectSession(s.id)} title={s.model ?? ""}>{displayTitle(s.title, noun)}</button>
                 <button aria-label="Rename" className="hidden cursor-pointer text-muted hover:text-foreground group-hover:block" onClick={() => { setEditing(s.id); setTitle(s.title); }}><Pencil size={12} /></button>
-                <button aria-label="Delete session" className="hidden cursor-pointer text-muted hover:text-danger group-hover:block" onClick={() => setConfirmReq({ title: "Delete this conversation?", description: `"${s.title}" and its messages will be permanently deleted. Files in your project are not affected.`, confirmLabel: "Delete", onConfirm: () => deleteSession(s.id) })}><Trash2 size={12} /></button></>)}
+                <button aria-label={`Delete ${noun}`} className="hidden cursor-pointer text-muted hover:text-danger group-hover:block" onClick={() => setConfirmReq({ title: `Delete this ${noun}?`, description: `"${displayTitle(s.title, noun)}" and its messages will be permanently deleted. Files in your project are not affected.`, confirmLabel: "Delete", onConfirm: () => deleteSession(s.id) })}><Trash2 size={12} /></button></>)}
           </div>))}
-        {project && !sessions.length && <div className="px-2 py-2 text-xs text-muted">No conversations yet.</div>}
+        {project && !sessions.length && <div className="px-2 py-2 text-xs text-muted">No {noun}s yet.</div>}
       </div>
       <SettingsMenu />
       <NewProjectDialog open={creating} onClose={() => setCreating(false)} />

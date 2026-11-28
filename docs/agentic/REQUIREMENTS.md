@@ -111,5 +111,5 @@ Priority: **M** must, **S** should. Verification evidence names the suite or che
 
 ## 9. Open questions
 
-* Which cloud-free providers beyond Ollama (for example llama.cpp servers) should the provider interface target first?
+* Zeus-Agent is focused on Ollama. If another provider is ever added, which one should the connector contract (`modelconnectors/base.py`) target first?
 * Should the terminal app and the desktop app share one conversation list at the same time, or only after a restart?
