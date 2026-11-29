@@ -7,6 +7,7 @@ import { useApp } from "../../stores/app";
 import { cn } from "../../lib/utils";
 import { api } from "../../services/api";
 import { ContextChip } from "../memory/ContextChip";
+import { FolderPicker } from "./FolderPicker";
 import { SlashMenu } from "../commands/SlashMenu";
 import { findCommand, matchCommands, runSlash, type Cmd } from "../commands/commands";
 
@@ -199,6 +200,7 @@ export function PromptInput() {
               : <Button size="icon" onClick={submit} disabled={!canSend} aria-label="Send"><ArrowUp size={16} /></Button>}
         </div>
       </div>
+      <FolderPicker />
       <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(null)} />
     </div>
   );

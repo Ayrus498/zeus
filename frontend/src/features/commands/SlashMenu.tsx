@@ -15,7 +15,7 @@ export function SlashMenu({ items, index, onPick, onHover }: { items: Cmd[]; ind
         return (
           <li key={c.name} role="presentation">
             {head && <div className="px-3 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted">{c.group}</div>}
-            <div role="option" aria-selected={i === index} data-testid={`slash-${c.name}`} onMouseEnter={() => onHover(i)} onMouseDown={(e) => { e.preventDefault(); onPick(c); }}
+            <div role="option" aria-selected={i === index} data-testid={`slash-${c.name}`} onMouseMove={() => { if (i !== index) onHover(i); }} onMouseDown={(e) => { e.preventDefault(); onPick(c); }}
               className={cn("flex cursor-pointer items-baseline gap-3 px-3 py-1.5 text-xs", i === index ? "bg-accent/20" : "hover:bg-surface-2")}>
               <code className="shrink-0 font-mono text-accent">/{c.name}{c.args ? <span className="text-muted"> {c.args}</span> : null}</code>
               <span className="min-w-0 truncate text-muted">{c.desc}</span>

@@ -410,13 +410,9 @@ def gui_usage_window(c):
     expect(pg.get_by_test_id("model-load-status").is_visible(), "closing the usage window leaves the main window as it was")
 
 
-@case("gui", "A chat with no folder answers normally and asks for a folder, in the chat, only when a file is needed")
+@case("gui", "A chat with no folder saves its files in a folder of its own, says where, and the folder button under the prompt box moves it to a folder")
 def gui_no_folder_chat(c):
     pg, st = c.page, c.stack
-    ws2 = st.tmp / "ws2"
-    ws2.mkdir()
-    proj = http("POST", f"{st.api}/api/projects", {"path": str(ws2)})
-    http("PUT", f"{st.api}/api/projects/{proj['id']}/permissions", {"mode": "trusted", "custom": {}})
     pg.goto(st.ui)
     pg.wait_for_selector("[data-testid=welcome]", timeout=30000)
     pg.get_by_test_id("welcome-start-new").click()
@@ -424,23 +420,42 @@ def gui_no_folder_chat(c):
     pick(pg, "Chat model", "fake-coder")
     pg.get_by_test_id("chat-setup-start").click()
     pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
-    pg.get_by_role("button", name="Files", exact=True).first.click()
-    pg.get_by_test_id("no-folder-note").wait_for(timeout=10000)                       # the side panels say there is no folder yet
+    btn = pg.get_by_test_id("folder-button")                                          # the folder button sits under the prompt box
+    btn.wait_for(timeout=10000)
+    expect(pg.get_by_test_id("folder-name").inner_text() == "No folder", f"a new chat has no folder: {btn.inner_text()}")
+    box, tb = pg.locator("textarea").first.bounding_box(), btn.bounding_box()
+    expect(tb["y"] > box["y"] + box["height"] - 2, f"the folder button belongs below the prompt box: prompt {box}, button {tb}")
+    expect("made when files are needed" in pg.get_by_test_id("folder-note").inner_text(), "before any file the button says a folder is made when needed")
+    sid = http("GET", f"{st.api}/api/sessions")[0]["id"]
+    ws = st.data / "workspace" / f"chat-{sid}" / "src"
     send(pg, "Say hello")
     pg.get_by_text("Hello from fake ollama").first.wait_for(timeout=30000)
-    expect(pg.get_by_test_id("workspace-card").count() == 0, "a plain conversation must not ask for a folder")
-    send(pg, "CREATE the file")
-    pg.get_by_test_id("workspace-card").wait_for(timeout=30000)                       # now it asks, in the chat
-    expect(not (ws2 / "hello.py").exists(), "nothing may be written before a folder is chosen")
-    pg.get_by_test_id("workspace-path").fill(str(ws2))
-    pg.get_by_test_id("workspace-use").click()
+    expect(not ws.exists(), "a plain conversation must not make a folder")
+
+    send(pg, "CREATE the file")                                                       # the default mode asks before a write: approve it
+    pg.get_by_test_id("approval-once").wait_for(timeout=30000)
+    pg.get_by_test_id("approval-once").click()
     pg.get_by_text("Done.").first.wait_for(timeout=30000)
-    expect((ws2 / "hello.py").exists() and "hi from e2e" in (ws2 / "hello.py").read_text(), "the file should be created in the folder that was chosen")
-    expect(pg.get_by_test_id("workspace-card").count() == 0, "the question goes away once answered")
-    sess = [x for x in http("GET", f"{st.api}/api/sessions") if x["project_id"] == proj["id"]]
-    expect(len(sess) == 1, f"the chat should now belong to the chosen folder: {sess}")
-    expect(pg.get_by_text("Say hello").count() >= 1, "the conversation stays on screen when the chat moves into the folder")
-    pg.get_by_test_id("no-folder-note").wait_for(state="detached", timeout=10000)      # and the panels show the folder
+    expect((ws / "hello.py").exists() and "hi from e2e" in (ws / "hello.py").read_text(), f"the file should be saved in the chat's own folder {ws}")
+    expect(pg.get_by_text("saves its files in").count() >= 1 and pg.get_by_text(str(ws)).count() >= 1, "the chat should say where the files are")
+    pg.wait_for_function("() => document.querySelector('[data-testid=folder-note]')?.innerText.includes('files are in')", timeout=10000)
+    expect(str(ws).split("/")[-3] in pg.get_by_test_id("folder-note").inner_text(), f"the button should say where the files are: {pg.get_by_test_id('folder-note').inner_text()}")
+    expect(pg.get_by_test_id("workspace-card").count() == 0, "nothing is asked: the chat just works")
+
+    btn.click()                                                                       # change the folder from the dropdown
+    pg.get_by_test_id("folder-menu").wait_for(timeout=5000)
+    expect(pg.get_by_test_id("folder-option").count() >= 1 and pg.get_by_test_id("folder-choose").count() == 1 and pg.get_by_test_id("folder-none").count() == 1, "the dropdown lists folders, Choose a folder and No folder")
+    pg.get_by_test_id("folder-option").filter(has_text="proj").first.click()
+    pg.wait_for_function("() => document.querySelector('[data-testid=folder-name]')?.innerText === 'proj'", timeout=15000)
+    w = http("GET", f"{st.api}/api/sessions/{sid}/workspace")
+    expect(w["folder"] is True and w["path"] == str(st.project_dir), f"the conversation should now work in the chosen folder: {w}")
+    expect(pg.get_by_test_id("folder-note").count() == 0, "a conversation in a folder needs no extra note")
+    pg.get_by_text("Say hello").first.wait_for(timeout=10000)                         # the conversation is still there
+
+    pg.get_by_test_id("folder-button").click()                                        # and back to no folder
+    pg.get_by_test_id("folder-none").click()
+    pg.wait_for_function("() => document.querySelector('[data-testid=folder-name]')?.innerText === 'No folder'", timeout=15000)
+    expect("files are in" in pg.get_by_test_id("folder-note").inner_text(), "its own folder is still there with the file")
 
 
 @case("gui", "New agent and Skills: saved as files in the project's .zeus or ~/.zeus, an agent can start a chat, /<skill> applies a skill")
@@ -791,7 +806,10 @@ def gui_reset(c):
     expect((st.project_dir / ".zeus").exists() and (st.home / "state.json").exists(), "the earlier cases should have left Zeus-Agent data behind")
     (st.project_dir / "mine.txt").write_text("my own file")
     box = pg.locator("textarea").first
+    pg.mouse.move(400, 600)                                                            # a resting pointer where the slash menu opens must not change what Enter picks
     box.fill("/reset")
+    pg.wait_for_selector("[data-testid=slash-reset]", timeout=5000)
+    pg.wait_for_timeout(200)
     box.press("Enter")
     pg.wait_for_selector("[data-testid=reset-dialog]", timeout=20000)
     pg.wait_for_selector("[data-testid=reset-item-conversations]", timeout=20000)

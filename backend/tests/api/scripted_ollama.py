@@ -17,6 +17,9 @@ MODEL = "scripted-coder:1b"
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(config, "SCRATCH_DIR", tmp_path / "data" / "no-folder")
+    monkeypatch.setattr(config, "WORKSPACE_DIR", tmp_path / "data" / "workspace")
+    seen: list = []                                                                      # every request the scripted model received (its messages)
 
     async def status(self):
         return {"connected": True, "version": "0.0.0-scripted", "endpoint": self.base_url}
@@ -32,6 +35,7 @@ def api(tmp_path, monkeypatch):
         return []
 
     async def chat_stream(self, model, messages, tools, num_ctx, options=None, think=None):
+        seen.append(messages)
         last = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         if "TOOL" in last and tools and messages[-1]["role"] != "tool":
             yield {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "create_file", "arguments": {"path": "hello.py", "content": "print(1)", "reason": "test"}}}]}}
@@ -41,7 +45,7 @@ def api(tmp_path, monkeypatch):
     for name, fn in (("status", status), ("list_models", list_models), ("show", show), ("running", running), ("chat_stream", chat_stream)):
         monkeypatch.setattr(OllamaProvider, name, fn)
     with TestClient(create_app(tmp_path / "z.db")) as c:
-        c.tmp = tmp_path
+        c.tmp, c.seen = tmp_path, seen
         yield c
 
 

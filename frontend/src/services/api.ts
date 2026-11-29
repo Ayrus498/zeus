@@ -1,4 +1,4 @@
-import type { ChangeEntry, Execution, ModelInfo, ModelMeta, OllamaStatus, Project, Session, TreeNode, Mode, Policy, Metrics, Catalog, DownloadRow, Overview, AutoPlan, AutoPreview, MissionRow, ConvertFormats, ConvertResult, Kit, KitItem, LibraryInfo, LibraryList, LibrarySearch, AboutInfo, ResetPlan, ResetReport, MemoryInfo, ContextInfo, CompactResult, ArenaOverview, ArenaFamily, ArenaHardware, ArenaFit, SavedState, ModelLoadResult, ModelLoadState, MemoryModel, WebProbe, UsageSessions, UsageSessionData, Unchanged } from "./types";
+import type { ChangeEntry, Execution, ModelInfo, ModelMeta, OllamaStatus, Project, Session, TreeNode, Mode, Policy, Metrics, Catalog, DownloadRow, Overview, AutoPlan, AutoPreview, MissionRow, ConvertFormats, ConvertResult, Kit, KitItem, LibraryInfo, LibraryList, LibrarySearch, AboutInfo, ResetPlan, ResetReport, MemoryInfo, ContextInfo, CompactResult, ArenaOverview, ArenaFamily, ArenaHardware, ArenaFit, SavedState, ModelLoadResult, ModelLoadState, MemoryModel, SessionWorkspace, WebProbe, UsageSessions, UsageSessionData, Unchanged } from "./types";
 
 export const API = (import.meta.env.VITE_ZEUS_API as string | undefined) ?? "http://127.0.0.1:8765";
 export const WS = API.replace(/^http/, "ws");
@@ -65,6 +65,8 @@ export const api = {
   usageSession: (id: number, since?: string) => req<UsageSessionData | Unchanged>(`/api/usage/sessions/${id}` + q({ since })),
   browserProbe: (url: string) => req<WebProbe>("/api/browser/probe" + q({ url })),
   browserOpenExternal: (url: string) => req<{ ok: boolean }>("/api/browser/open-external", "POST", { url }),
+  sessionWorkspace: (sid: number) => req<SessionWorkspace>(`/api/sessions/${sid}/workspace`),
+  moveSession: (sid: number, b: { project_id?: number | null; path?: string }) => req<{ project: Project; session: Session }>(`/api/sessions/${sid}/project`, "PUT", b),
   recentSessions: () => req<Session[]>("/api/sessions"),
   loadedModels: () => req<{ models: MemoryModel[] }>("/api/models/loaded"),
   modelInfo: (name: string, num_ctx?: number) => req<ModelMeta>("/api/models/info" + q({ name, num_ctx })),

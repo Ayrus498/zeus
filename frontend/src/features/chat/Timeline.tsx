@@ -6,7 +6,6 @@ import { LocalCard } from "../commands/LocalCard";
 import { Markdown } from "./Markdown";
 import { useApp } from "../../stores/app";
 import { ApprovalCard } from "../permissions/ApprovalCard";
-import { WorkspaceCard } from "./WorkspaceCard";
 import { MissionCard } from "./MissionCard";
 import { CodeBox } from "../../components/ui/copy";
 import { useStickScroll } from "../../hooks/useStickScroll";
@@ -83,21 +82,21 @@ function MissionBar() {
 }
 
 function WorkingIndicator() {
-  const { running, pending, pendingWorkspace } = useApp();
+  const { running, pending } = useApp();
   const reviewing = useApp((s) => s.timeline.some((i) => i.kind === "mission" && i.status === "reviewing"));
   if (!running) return null;
-  const waiting = pending.length > 0 || pendingWorkspace.length > 0;
+  const waiting = pending.length > 0;
   return (
     <div className="flex items-center gap-2 py-1 text-sm text-muted" role="status" aria-live="polite" data-testid="working-indicator">
       <Zap size={16} className={cn("text-accent", waiting ? "" : "animate-pulse")} />
-      <span>{pendingWorkspace.length ? "Waiting for you to choose a folder" : waiting ? "Waiting for your approval" : reviewing ? "Reviewing the mission" : "Thunderstorm is approaching"}<Dots /></span>
+      <span>{waiting ? "Waiting for your approval" : reviewing ? "Reviewing the mission" : "Thunderstorm is approaching"}<Dots /></span>
     </div>
   );
 }
 
 export function Timeline({ items }: { items: TimelineItem[] }) {
   const root = useRef<HTMLDivElement>(null);
-  const pendingCount = useApp((s) => s.pending.length + s.pendingWorkspace.length);
+  const pendingCount = useApp((s) => s.pending.length);
   // Follow the newest content only while the reader is at the bottom; scrolling up while Zeus-Agent writes stays where you put it.
   const { following, jump } = useStickScroll(() => root.current?.parentElement, [items, pendingCount], items.length > 0);
   useLayoutEffect(() => { if (items[items.length - 1]?.kind === "user") jump(); }, [items, jump]);     // you just sent something: go down
@@ -129,7 +128,6 @@ export function Timeline({ items }: { items: TimelineItem[] }) {
           {it.level === "error" && <AlertTriangle size={14} className="mt-0.5 shrink-0" />}{it.text}</div>;
       })}
       <ApprovalCard />
-      <WorkspaceCard />
       <WorkingIndicator />
       {!following && (
         <div className="pointer-events-none sticky bottom-2 flex justify-center">

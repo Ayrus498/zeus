@@ -16,6 +16,7 @@ class OllamaError(ConnectorError):
 class OllamaProvider:
     def __init__(self, base_url: str):
         self.base_url = base_url.rstrip("/")
+        self.used: set[str] = set()          # the models this app asked Ollama to load (so closing frees those, and never one somebody else is using)
 
     def _client(self, timeout=10.0):
         return httpx.AsyncClient(base_url=self.base_url, timeout=timeout)
@@ -133,6 +134,7 @@ class OllamaProvider:
     async def load(self, model: str, num_ctx: int | None = None) -> None:
         """Load the model into memory now (an empty /api/generate request) with the context window the chat will use, so the first prompt does not
         wait for it. Returns when Ollama has it ready; raises OllamaError if it cannot (not installed, out of memory...)."""
+        self.used.add(model)
         body: dict = {"model": model, "prompt": "", "stream": False}
         if num_ctx:
             body["options"] = {"num_ctx": num_ctx}
@@ -152,6 +154,7 @@ class OllamaProvider:
 
     async def unload(self, model: str) -> None:
         """Ask Ollama to free the model from memory now (keep_alive=0)."""
+        self.used.discard(model)
         try:
             async with self._client(30.0) as c:
                 r = await c.post("/api/generate", json={"model": model, "keep_alive": 0})
@@ -166,10 +169,27 @@ class OllamaProvider:
         except Exception as e:
             raise OllamaError(f"cannot reach Ollama: {str(e) or type(e).__name__}")
 
+    async def release(self) -> list[str]:
+        """Free, from GPU/VRAM/RAM, every model this app loaded and Ollama still holds. Best effort: Ollama may already be gone. Returns the names freed."""
+        freed: list[str] = []
+        try:
+            held = {m.get("name") or m.get("model") for m in await self.running()}
+        except Exception:  # noqa: BLE001
+            return freed
+        for name in sorted(self.used & held):
+            try:
+                await self.unload(name)
+                freed.append(name)
+            except Exception:  # noqa: BLE001
+                pass
+        self.used.clear()
+        return freed
+
     async def chat_stream(self, model: str, messages: list[dict], tools: list[dict] | None, num_ctx: int | None,
                           options: dict | None = None, think=None) -> AsyncIterator[dict]:
         """`options`: sampling parameters (temperature, top_p, top_k, ...); `think`: True/False/"low"|"medium"|"high" for
         models that report the `thinking` capability (never send it to others: Ollama rejects it)."""
+        self.used.add(model)
         body = {"model": model, "messages": messages, "stream": True, "options": {"temperature": 0.2, **(options or {})}}
         if tools:
             body["tools"] = tools

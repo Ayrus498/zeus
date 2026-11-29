@@ -7,18 +7,25 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ...core import config
 from ...system import metrics
 from ...system.about import about as about_info
 from ...toolchain.permissions import ACTIONS, MODES
+from ..guards import require_local_caller
 from ..schemas import SettingsUpdate, UrlReq
 
 
 def router(ctx) -> APIRouter:
     r = APIRouter()
     db, zfiles, provider = ctx.db, ctx.zfiles, ctx.provider
+
+    @r.post("/api/system/release")
+    async def release(request: Request):
+        """Closing the app: stop what is running and unload the models this app loaded from GPU/VRAM/RAM (the desktop shell calls it before it stops the backend)."""
+        require_local_caller(request)
+        return await ctx.release()
 
     @r.get("/api/health")
     async def health():

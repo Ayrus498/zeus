@@ -38,7 +38,7 @@ export function TerminalPanel() {
 
   const run = () => { if (!cmd.trim() || runId) return; sock.current?.send({ type: "run", command: cmd.trim() }); setCmd(""); setHIdx(-1); };
   if (!project) return <div className="p-4 text-xs text-muted">No project open.</div>;
-  if (project.scratch) return <div className="p-4 text-xs text-muted">No folder yet: commands need a project folder. The chat asks for one when a task needs it.</div>;
+  if (project.scratch) return <div className="p-4 text-xs text-muted">No folder selected: the terminal runs in a project folder. Choose one with the folder button under the prompt box.</div>;
   const cmds = history.map((h) => h.command);
   return (
     <div className="flex h-full flex-col">

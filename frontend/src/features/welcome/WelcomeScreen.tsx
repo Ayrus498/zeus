@@ -27,7 +27,7 @@ export function WelcomeScreen() {
   const rNoun = nounFor(resume?.folder ? {} : null);
   const folderIds = new Set(projects.map((p) => p.id));
   const chats = (history?.recent ?? []).filter((s) => !folderIds.has(s.project_id)).slice(0, 5);   // the no-folder chats (a folder's sessions are reached through the folder)
-  const newChat = () => setChatSetup({ projectId: null });                // no folder needed: the chat asks for one only when the work needs files
+  const newChat = () => setChatSetup({ projectId: null });                // no folder needed: files go to a folder of the chat's own, until you choose one
   const tile = "group flex aspect-square cursor-pointer flex-col items-center justify-center gap-2.5 rounded-xl border border-border bg-surface p-2 text-center shadow-md transition-all hover:-translate-y-0.5 hover:border-accent hover:bg-surface-2 hover:shadow-lg disabled:translate-y-0 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-border disabled:hover:bg-surface";
   const label = "text-sm font-semibold";
   const primary = cn(tile, "border-2 border-dashed border-accent bg-accent/10 hover:bg-accent/20");

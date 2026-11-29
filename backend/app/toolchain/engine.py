@@ -94,7 +94,7 @@ class ToolContext:
     emit: Emit
     request: Requester | None
     skills: Callable[[], list[dict]] | None = None                       # the skills available to this chat right now (see workspace/agentkit.py)
-    workspace: Callable[[str, dict], Awaitable[bool]] | None = None    # chats without a folder: asks the user for one (True = chosen, ctx.project now points at it)
+    workspace: Callable[[str, dict], Awaitable[bool]] | None = None    # chats without a folder: creates the chat's own folder (True = ready, ctx.project now points at it)
 
 
 def _resolve_write(root, path):
@@ -115,9 +115,9 @@ class ToolEngine:
             clean = validate_args(name, args)
         except ValueError as e:
             return {"ok": False, "output": f"Invalid tool call: {e}"}
-        if ctx.project.get("scratch") and name != "use_skill":           # no folder yet: every tool needs one, so ask before doing anything
+        if ctx.project.get("scratch") and name != "use_skill":           # no folder yet: every tool needs one, so the chat gets its own before anything is done
             if not ctx.workspace or not await ctx.workspace(name, clean):
-                return {"ok": False, "output": "Permission denied: no project folder was chosen, so nothing was done. Tell the user you need a folder to work in."}
+                return {"ok": False, "output": "Nothing was done: the chat's own folder could not be created. Tell the user to choose a folder with the folder button under the prompt box."}
         try:
             return await getattr(self, f"t_{name}")(ctx, **clean)
         except PathViolation as e:

@@ -32,6 +32,11 @@ class SessionCreate(BaseModel):
     num_ctx: int | None = None
     agent: str | None = None            # slug of a saved agent (persona) to start the chat with
 
+class SessionFolder(BaseModel):
+    project_id: int | None = None       # an existing project...
+    path: str | None = None             # ...or a folder to open as one; neither: no folder (the chat's own)
+
+
 class SessionPatch(BaseModel):
     title: str | None = None
     model: str | None = None

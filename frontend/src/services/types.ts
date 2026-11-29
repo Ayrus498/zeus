@@ -11,7 +11,6 @@ export interface OllamaStatus { connected: boolean; version?: string; endpoint: 
 export interface KitItem { kind: "agent" | "skill"; slug: string; name: string; description: string; scope: "project" | "user"; model: string | null; tools: string[]; instructions: string; path: string }
 export interface Kit { agents: KitItem[]; skills: KitItem[]; project: boolean }
 /** The agent needs a project folder (the chat has none yet) and asks for one in the chat. */
-export interface WorkspaceRequest { id: string; tool: string; target: string; home: string; session_id: number }
 export interface PermissionRequest { id: string; agent: string; project: string; action: string; target: string; reason: string; detail: { diff?: string; content?: string; cwd?: string }; session_id: number }
 export interface ChangeEntry { path: string; status: "created" | "modified" | "deleted" }
 export interface Execution { id: number; command: string; started: number; exit_code: number | null; status: string; output: string }
@@ -133,6 +132,9 @@ export interface CompactResult { ok: boolean; reason?: string; covers?: number; 
 export interface ResetItem { id: string; label: string; detail: string; default: boolean; summary: string; counts: Record<string, number>; bytes: number; paths: string[]; paths_total: number }
 export interface ResetPlan { confirm: string; items: ResetItem[]; keeps: string[] }
 export interface ResetReport { items: { id: string; ok: boolean; files: number; bytes: number; errors: string[] }[]; removed_bytes: number; reload: boolean }
+
+/** Where a conversation works (GET /api/sessions/{id}/workspace): its folder, or (no folder) the folder of its own where its files are saved. */
+export interface SessionWorkspace { folder: boolean; name: string | null; path: string; exists: boolean; project_id: number | null }
 
 /** GET /api/browser/probe: what the Browser tool learns about an address before showing it (backend/app/system/web.py). */
 export type WebProbe =

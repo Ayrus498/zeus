@@ -49,7 +49,7 @@ class AgentEngine:
         sys_prompt = (CHAT_PROMPT if no_tools else spec.system_prompt).format(path="(no folder chosen yet)" if scratch else project["path"], name="(none)" if scratch else project["name"])
         sys_prompt += spec.persona + ("" if no_tools else spec.skills_note)
         if scratch:
-            sys_prompt += NO_FOLDER_NOTE
+            sys_prompt += NO_FOLDER_NOTE.format(workspace=project.get("workspace") or "(created on first use)")
         else:
             sys_prompt += memory.prompt_block(project["path"])                              # durable project notes (persistence/memory.py)
         srow = self.db.one("SELECT summary, summary_msgs FROM sessions WHERE id=?", (session_id,)) or {}

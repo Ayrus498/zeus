@@ -24,29 +24,25 @@ def router(ctx) -> APIRouter:
 
 
     def make_ctx(sid: int, proj: dict, rt) -> ToolContext:
-        """The context one run uses. For a chat with no folder it can ask the user for one (and then points the chat, and this run, at it)."""
+        """The context one run uses. A chat with no folder saves its files in a folder of its own (created the first time a tool needs it, announced in the chat)."""
         ctx = ToolContext(project=proj, session_id=sid, agent="coder", perms=rt.perms, db=db, runner=runner, emit=rt.emit, request=rt.request_permission)
+        if proj.get("scratch"):
+            proj["workspace"] = str(config.chat_workspace(sid))             # (the agent's instructions name it from the first step)
 
-        async def ask_workspace(tool: str, args: dict) -> bool:
-            target = str(args.get("path") or args.get("command") or args.get("note") or "")[:120]
-            for _ in range(3):                                           # a mistyped folder is asked again, not given up on
-                path = await rt.request_workspace({"id": uuid.uuid4().hex[:12], "tool": tool, "target": target, "home": str(Path.home())})
-                if not path:
-                    return False
-                try:
-                    chosen = projects.get(projects.add(path)["id"])
-                except ProjectError as e:
-                    await rt.emit({"type": "notice", "level": "error", "text": f"Cannot use that folder: {e}"})
-                    continue
-                sessions.set_project(sid, chosen["id"])
-                rt.perms.mode, rt.perms.custom = chosen["permission_mode"], parse_custom(chosen["custom_permissions"])
-                ctx.project.clear()
-                ctx.project.update(chosen)                               # the rest of this run works in the new folder
-                await rt.emit({"type": "workspace_set", "project": chosen, "session": sessions.get(sid)})
-                return True
-            return False
+        async def use_workspace(tool: str, args: dict) -> bool:
+            ws = config.chat_workspace(sid)
+            fresh = not ws.exists()
+            try:
+                ws.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                await rt.emit({"type": "notice", "level": "error", "text": f"Could not create the folder for this chat ({ws}): {e}. Choose a folder with the folder button under the prompt box."})
+                return False
+            if fresh:                                                        # said once, when the folder is made
+                await rt.emit({"type": "notice", "level": "info", "text": f"No folder is selected, so this chat saves its files in {ws}. Use the folder button under the prompt box to work in a folder of your own."})
+            ctx.project.update(path=str(ws), name="src", scratch=False, auto_workspace=True)           # the rest of this run works there
+            return True
 
-        ctx.workspace = ask_workspace
+        ctx.workspace = use_workspace
         ctx.skills = lambda: agentkit.list_skills(None if ctx.project.get("scratch") else ctx.project["path"])
         return ctx
 
@@ -137,8 +133,7 @@ def router(ctx) -> APIRouter:
         rt = runtime(sid)
         rt.subscribers.add(ws)
         await ws.send_json({"type": "state", "session_id": sid, "running": rt.running,
-                            "pending": [r for _, r in rt.pending.values()],
-                            "pending_workspace": [r for _, r in rt.pending_workspace.values()]})
+                            "pending": [r for _, r in rt.pending.values()]})
         try:
             while True:
                 m = await ws.receive_json()
@@ -153,8 +148,6 @@ def router(ctx) -> APIRouter:
                     rt.task.cancel()
                 elif t == "permission_response":
                     rt.respond(m.get("id", ""), m.get("decision", "reject"))
-                elif t == "workspace_response":
-                    rt.respond_workspace(m.get("id", ""), m.get("path"))
         except WebSocketDisconnect:
             pass
         finally:

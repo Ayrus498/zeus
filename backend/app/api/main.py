@@ -18,9 +18,11 @@ def create_app(db_path=None) -> FastAPI:
     app = FastAPI(title="Zeus-Agent backend", version=config.VERSION)
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     ctx = ApiContext(app, db_path)
+    app.state.ctx = ctx
 
     @app.on_event("shutdown")
     async def _flush_zeus_files():
+        await ctx.release()                                   # models out of GPU/RAM, running commands stopped
         ctx.zfiles.flush()
         ctx.zfiles.write_home()
 

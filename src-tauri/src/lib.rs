@@ -20,6 +20,34 @@ fn backend_listening() -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
+/// Closing: ask the backend to give its resources back (unload the models it loaded from GPU/VRAM/RAM, stop running commands), then end it
+/// politely (SIGTERM, so it can flush its files) and only kill it if it has not left after a few seconds.
+fn stop_backend(child: &mut Child) {
+    let addr: SocketAddr = BACKEND_ADDR.parse().expect("valid address");
+    if let Ok(mut c) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+        use std::io::{Read, Write};
+        let _ = c.set_read_timeout(Some(Duration::from_secs(20)));
+        let _ = c.set_write_timeout(Some(Duration::from_secs(2)));
+        let req = format!("POST /api/system/release HTTP/1.1\r\nHost: {BACKEND_ADDR}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        if c.write_all(req.as_bytes()).is_ok() {
+            let mut sink = Vec::new();
+            let _ = c.read_to_end(&mut sink); // returns when the models are unloaded
+        }
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill").arg("-TERM").arg(child.id().to_string()).status();
+        for _ in 0..50 {
+            if let Ok(Some(_)) = child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Locate (python, working dir) for the backend.
 /// - dev builds: the repo's backend/.venv
 /// - installed .deb: the venv created by the package's postinst under the resource dir
@@ -196,8 +224,7 @@ pub fn run() {
             if let RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<Backend>() {
                     if let Some(mut child) = state.0.lock().unwrap().take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        stop_backend(&mut child);
                     }
                 }
             }

@@ -6,7 +6,9 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 
-from ..schemas import SessionCreate, SessionPatch
+from ...core import config
+from ...workspace.projects import ProjectError
+from ..schemas import SessionCreate, SessionFolder, SessionPatch
 
 
 def router(ctx) -> APIRouter:
@@ -66,6 +68,40 @@ def router(ctx) -> APIRouter:
         out = sessions.update(sid, **b.model_dump())
         record_state(sid, client_of(request))
         return out
+
+    @r.get("/api/sessions/{sid}/workspace")
+    async def session_workspace(sid: int):
+        """Where this conversation works: its folder, or (no folder) the folder of its own where its files are saved."""
+        sess = sessions.get(sid)
+        if not sess:
+            raise HTTPException(404, "unknown session")
+        proj = projects.get(sess["project_id"])
+        if proj["scratch"]:
+            ws = config.chat_workspace(sid)
+            return {"folder": False, "name": None, "path": str(ws), "exists": ws.is_dir(), "project_id": None}
+        return {"folder": True, "name": proj["name"], "path": proj["path"], "exists": Path(proj["path"]).is_dir(), "project_id": proj["id"]}
+
+    @r.put("/api/sessions/{sid}/project")
+    async def move_session(sid: int, b: SessionFolder, request: Request):
+        """Move a conversation to another folder (an existing project, a folder to open, or back to no folder). Not while it is answering."""
+        sess = sessions.get(sid)
+        if not sess:
+            raise HTTPException(404, "unknown session")
+        rt = runtimes.get(sid)
+        if rt and rt.running:
+            raise HTTPException(409, "Zeus-Agent is working on this conversation; wait for it to finish or stop it first.")
+        try:
+            if b.project_id is not None:
+                pid = proj_or_404(b.project_id)["id"]
+            elif b.path:
+                pid = projects.add(b.path)["id"]
+            else:
+                pid = projects.scratch()["id"]
+        except ProjectError as e:
+            raise HTTPException(400, str(e))
+        sessions.set_project(sid, pid)
+        record_state(sid, client_of(request))
+        return {"project": projects.get(pid), "session": sessions.get(sid)}
 
     @r.delete("/api/sessions/{sid}")
     async def delete_session(sid: int):

@@ -33,7 +33,7 @@ export function FileTree() {
   const [roots, setRoots] = useState<TreeNode[]>([]);
   useEffect(() => { if (project) api.tree(project.id).then(setRoots).catch(() => setRoots([])); }, [project, treeVersion]);
   if (!project) return <div className="p-4 text-xs text-muted">No project open.</div>;
-  if (project.scratch) return <div className="p-4 text-xs text-muted" data-testid="no-folder-note">No folder yet. When a task needs files, the chat asks which folder to work in.</div>;
+  if (project.scratch) return <div className="p-4 text-xs text-muted" data-testid="no-folder-note">No folder selected. Files this chat creates are saved in a folder of its own (its path is shown under the prompt box); choose a folder of your own with the folder button there.</div>;
   const status = new Map(changes.map((c) => [c.path, c.status] as const));
   const deleted = changes.filter((c) => c.status === "deleted");
   return (

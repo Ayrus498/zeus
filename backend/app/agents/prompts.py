@@ -16,7 +16,8 @@ Rules:
 - Some actions need the user's approval; if one is denied, do not retry the same action - adapt or ask the user.
 - Do not run sudo. Use a virtualenv (python -m venv .venv; .venv/bin/pip ...) for Python dependencies.
 - Environment: Linux. Use `python3` (there may be no bare `python`). Run Python tools from the venv: `.venv/bin/python -m pytest`, `.venv/bin/pip install -r requirements.txt`.
-- Python app layout: package `app/` (`app/__init__.py`, `app/main.py`, `app/database.py`...) and tests in `tests/` using `from app.main import app`. Run tests with `.venv/bin/python -m pytest` (plain `pytest` does not put the project root on sys.path). FastAPI's TestClient needs `httpx` in requirements.txt.
+- Where files go: a single file (a small program, script, page or snippet: swap.c, main.cpp, index.html, script.py) goes DIRECTLY in the project root, under the name the user gave or a sensible one. Never put it in a folder you made up (app/, src/, code/) unless the user named that folder or the project already has it.
+- Only for a real Python application with several modules (for example a FastAPI service), use the layout: package `app/` (`app/__init__.py`, `app/main.py`, `app/database.py`...) and tests in `tests/` using `from app.main import app`. Run tests with `.venv/bin/python -m pytest` (plain `pytest` does not put the project root on sys.path). FastAPI's TestClient needs `httpx` in requirements.txt.
 - Never run long-lived servers (uvicorn, npm start) in the foreground: commands time out. To check an app starts, use tests, or `timeout 5 .venv/bin/python -m uvicorn app.main:app`.
 - requirements.txt lists only third-party PyPI packages (sqlite3 and unittest are built in; never list them).
 - If a command is "Blocked" or permission is denied, do NOT retry it or variations of it; choose a different approach or tell the user what you need.
@@ -42,5 +43,6 @@ IMPORTANT: no tools are available in this reply. Do not call tools and do not pr
 # Added to the system prompt while a chat has no project folder yet.
 NO_FOLDER_NOTE = """
 
-No project folder has been chosen for this chat yet. Answer questions normally. If the user asks you to create, edit, read or run anything, call the tool as usual with a relative path:
-Zeus-Agent will then ask the user to pick a folder and carry the call out there. Never ask the user for a path yourself and never invent an absolute path."""
+No project folder has been chosen for this chat. Answer questions normally. If the user asks you to create, edit, read or run anything, call the tool as usual with a RELATIVE path (a plain file name such as swap.cpp):
+Zeus-Agent saves the files in this chat's own folder: {workspace}
+Never invent an absolute path or a folder name. After you create or change files, say in your reply where they are: give the FULL path, for example {workspace}/swap.cpp, and how to run it. The user can pick a folder of their own with the folder button under the prompt box."""

@@ -90,6 +90,23 @@ class ApiContext:
             self.runtimes[sid] = SessionRuntime(sid, self.project_perms(self.projects.get(s["project_id"])))
         return self.runtimes[sid]
 
+    async def release(self) -> dict:
+        """Give back what the app holds, when it closes: stop the running answers and commands, and unload from GPU/VRAM/RAM the models it loaded.
+        Safe to call twice (the second finds nothing left)."""
+        import asyncio
+        stopped = 0
+        for rt in list(self.runtimes.values()):
+            rt.reject_all()
+            if rt.task and not rt.task.done():
+                rt.task.cancel()
+                stopped += 1
+        self.runner.cancel_all()
+        try:
+            unloaded = await asyncio.wait_for(self.ollama.release(), 15)
+        except Exception:  # noqa: BLE001 - closing must never hang or fail on this
+            unloaded = []
+        return {"stopped": stopped, "unloaded": unloaded}
+
     def proj_or_404(self, pid: int) -> dict:
         try:
             return self.projects.get(pid)

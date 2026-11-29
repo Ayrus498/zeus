@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { api, type PermInfo, type Settings } from "../services/api";
 import { Socket } from "../services/socket";
 import type {
-  ChangeEntry, ContextInfo, Mode, ModelInfo, ModelMeta, OllamaStatus, PermissionRequest, Policy, Project, Session, TimelineItem, Usage, Overview, Toast, Attachment, MissionState, ModelLoadView, MemoryModel, SettingsView, WorkspaceRequest, KitItem,
+  ChangeEntry, ContextInfo, Mode, ModelInfo, ModelMeta, OllamaStatus, PermissionRequest, Policy, Project, Session, TimelineItem, Usage, Overview, Toast, Attachment, MissionState, ModelLoadView, MemoryModel, SessionWorkspace, SettingsView, KitItem,
 } from "../services/types";
 
 export type RightTab = "files" | "changes" | "terminal" | "usage" | "browser";          // "browser": features/tools/browser
@@ -16,7 +16,7 @@ interface State {
   projects: Project[]; project: Project | null; sessions: Session[]; session: Session | null; allSessions: Record<number, Session[]>;
   perms: PermInfo | null;
   timeline: TimelineItem[]; running: boolean; modelState: "idle" | "loading" | "ready"; activeModel: string | null;
-  pending: PermissionRequest[]; pendingWorkspace: WorkspaceRequest[]; respondWorkspace(id: string, path: string | null): void; usage: Usage | null;
+  pending: PermissionRequest[]; usage: Usage | null;
   changes: ChangeEntry[]; treeVersion: number; openFile: OpenFile | null; rightTab: RightTab; settingsOpen: boolean; settingsView: SettingsView; modelsOpen: boolean;
   overview: Overview | null; toasts: Toast[]; attachment: Attachment | null;
   setAttachment(a: Attachment | null): void; sendMission(o: { note: string; rounds: number; verifier: "same" | "think" }): void;
@@ -35,6 +35,10 @@ interface State {
   setModel(name: string): Promise<void>; setCtx(n: number): Promise<void>;
   /** Unload the previous model and load the conversation's one now; `modelLoad` says how far it is. Resolves true when the model is ready. */
   warmModel(): Promise<boolean>; modelLoad: ModelLoadView | null;
+  /** Where the open conversation works (null until read): its folder, or the folder of its own a chat with no folder saves files in. */
+  workspace: SessionWorkspace | null; refreshWorkspace(): Promise<void>;
+  /** The folder button under the prompt box: move the open conversation to a project, to a folder opened from a path, or (neither) to no folder. */
+  setSessionFolder(target: { project_id?: number | null; path?: string }): Promise<void>;
   /** Open a conversation from anywhere (the start page): its project first, then that conversation. */
   openConversation(sess: Session): Promise<void>;
   /** What Ollama has in memory right now (null until first read); kept fresh by the status under the model dropdown. */
@@ -109,8 +113,7 @@ export const useApp = create<State>((set, get) => {
   function handle(ev: Record<string, any>) { // eslint-disable-line @typescript-eslint/no-explicit-any
     if (ev.type !== "token") flushTokens();            // keep event order: pending text lands before whatever comes next
     switch (ev.type) {
-      case "state": set({ running: ev.running, pending: ev.pending.map((p: PermissionRequest) => ({ ...p, session_id: ev.session_id })),
-        pendingWorkspace: (ev.pending_workspace ?? []).map((w: WorkspaceRequest) => ({ ...w, session_id: ev.session_id })) }); break;
+      case "state": set({ running: ev.running, pending: ev.pending.map((p: PermissionRequest) => ({ ...p, session_id: ev.session_id })) }); break;
       case "run_start": set({ running: true }); break;
       case "mission_start":
         set((st) => ({ running: true, timeline: [...st.timeline, { kind: "mission", mid: ev.id, name: ev.name, title: ev.title, objective: ev.objective, criteria: ev.criteria,
@@ -138,14 +141,6 @@ export const useApp = create<State>((set, get) => {
       case "tool_result":
         patchLast((i) => (i.kind === "tool" ? { ...i, result: ev.output, ok: ev.ok } : i), (i) => i.kind === "tool" && i.result === undefined && i.name === ev.name); break;
       case "permission_request": set((s) => ({ pending: [...s.pending, ev as PermissionRequest] })); break;
-      case "workspace_request": set((s) => ({ pendingWorkspace: [...s.pendingWorkspace, ev as WorkspaceRequest] })); break;
-      case "workspace_set": {                                            // the chat moved into the folder the user chose: keep the conversation on screen, switch the project around it
-        const pr = ev.project as Project, sess = ev.session as Session;
-        set({ pendingWorkspace: [], project: pr, session: sess, openFile: null, changes: [] });
-        void Promise.all([api.getPerms(pr.id), api.sessions(pr.id), api.projects()]).then(([perms, sessions, projects]) => set({ perms, sessions, projects }));
-        void get().refreshSkills(); void get().refreshChanges(); get().bump();
-        break;
-      }
       case "permission_decision": break;
       case "command_start":
         set((s) => ({ timeline: [...s.timeline, { kind: "command", runId: ev.run_id, command: ev.command, output: "", status: "running" }], rightTab: s.rightTab })); break;
@@ -165,10 +160,10 @@ export const useApp = create<State>((set, get) => {
       case "error": get().notify(ev.message, "error"); break;
       case "notice": get().notify(ev.text, ev.level === "error" ? "error" : "info"); break;
       case "run_end":
-        set((s) => ({ running: false, modelState: "idle", pending: [], pendingWorkspace: [], timeline: s.timeline.map((i) => (i.kind === "assistant" && i.streaming ? { ...i, streaming: false } : i)) }));
+        set((s) => ({ running: false, modelState: "idle", pending: [], timeline: s.timeline.map((i) => (i.kind === "assistant" && i.streaming ? { ...i, streaming: false } : i)) }));
         if (ev.status === "stopped") get().notify("Generation stopped.");
         if (ev.status === "step_limit") get().notify("Stopped after reaching the step limit.", "error");
-        void get().refreshChanges(); get().bump(); void get().refreshContext();
+        void get().refreshChanges(); get().bump(); void get().refreshContext(); void get().refreshWorkspace();       // (a chat may have just made its own folder)
         void api.sessions(get().project?.id).then((sessions) => set({ sessions, session: sessions.find((x) => x.id === get().session?.id) ?? get().session }));
         break;
     }
@@ -177,7 +172,7 @@ export const useApp = create<State>((set, get) => {
   async function loadSession(sess: Session | null) {
     sock?.close(); sock = null; tokenBuf.text = ""; if (tokenTimer) { clearTimeout(tokenTimer); tokenTimer = null; }
     loadSeq++;                                                                              // another conversation: whatever was loading is not what this one shows
-    set({ session: sess, timeline: [], pending: [], running: false, usage: null, modelState: "idle", activeModel: sess?.last_model ?? null, modelLoad: null });
+    set({ session: sess, timeline: [], pending: [], running: false, usage: null, modelState: "idle", activeModel: sess?.last_model ?? null, modelLoad: null, workspace: null });
     if (!sess) return;
     const msgs = await api.messages(sess.id);
     const tl = timelineFromMessages(msgs);
@@ -198,18 +193,19 @@ export const useApp = create<State>((set, get) => {
     void api.openSession(sess.id).catch(() => undefined);                       // remember it as the conversation you were last in (state.json)
     void get().refreshModels();
     void get().refreshContext();
+    void get().refreshWorkspace();
     if (sess.model && sess.model !== "auto") void api.modelInfo(sess.model, sess.num_ctx ?? undefined).then((m) => set({ modelMeta: m })).catch(() => set({ modelMeta: null }));
     else set({ modelMeta: null });
   }
 
   return {
-    backendUp: false, error: null, modelLoad: null, loaded: null, ollama: null, settings: null, models: [], modelMeta: null, memoryOpen: false, resetOpen: false, pendingModel: null, ctxInfo: null, modelsTarget: null,
+    backendUp: false, error: null, modelLoad: null, loaded: null, workspace: null, ollama: null, settings: null, models: [], modelMeta: null, memoryOpen: false, resetOpen: false, pendingModel: null, ctxInfo: null, modelsTarget: null,
     kitOpen: null, setKitOpen: (kitOpen) => set({ kitOpen }), skills: [],
     async refreshSkills() { try { set({ skills: (await api.kit(get().project?.id ?? null)).skills }); } catch { set({ skills: [] }); } },
     chatSetup: null, setChatSetup: (chatSetup) => set({ chatSetup }),
     projectsReady: false, view: "welcome", setView: (view) => set({ view }),
     projects: [], project: null, sessions: [], session: null, allSessions: {}, perms: null,
-    timeline: [], running: false, modelState: "idle", activeModel: null, pending: [], pendingWorkspace: [], usage: null,
+    timeline: [], running: false, modelState: "idle", activeModel: null, pending: [], usage: null,
     changes: [], treeVersion: 0, openFile: null, rightTab: "files", settingsOpen: false, settingsView: "endpoint", modelsOpen: false,
 
     overview: null, toasts: [], attachment: null,
@@ -366,6 +362,21 @@ export const useApp = create<State>((set, get) => {
       void get().warmModel();                                           // a new context window reloads the model
       if (s.model && s.model !== "auto") try { set({ modelMeta: await api.modelInfo(s.model, n) }); } catch { /* keep old */ }
     },
+    async refreshWorkspace() {
+      const sid = get().session?.id;
+      if (!sid) { set({ workspace: null }); return; }
+      try { const w = await api.sessionWorkspace(sid); if (get().session?.id === sid) set({ workspace: w }); } catch { /* the button keeps what it last knew */ }
+    },
+    async setSessionFolder(target) {
+      const sess = get().session;
+      if (!sess) return;
+      if (get().running) { get().notify("Zeus-Agent is working: wait for the answer, or stop it, before changing the folder.", "error"); return; }
+      try {
+        const r = await api.moveSession(sess.id, target);
+        await get().openConversation(r.session);                                         // its project first (permissions, files), then the conversation
+        get().notify(r.project.scratch ? "This conversation has no folder now: its files are saved in a folder of its own." : `This conversation now works in ${r.project.name} (${r.project.path}).`);
+      } catch (e) { get().notify(`Could not change the folder: ${e instanceof Error ? e.message : e}`, "error"); }
+    },
     async refreshLoaded() {
       try { set({ loaded: (await api.loadedModels()).models }); } catch { /* the status keeps what it last knew */ }
     },
@@ -401,10 +412,6 @@ export const useApp = create<State>((set, get) => {
       sock?.send({ type: "prompt", content: text, ...(skill ? { skill } : {}) });
     },
     stop() { sock?.send({ type: "stop" }); },
-    respondWorkspace(id, path) {
-      sock?.send({ type: "workspace_response", id, path });
-      set((s) => ({ pendingWorkspace: s.pendingWorkspace.filter((w) => w.id !== id) }));
-    },
     respond(id, decision) {
       sock?.send({ type: "permission_response", id, decision });
       set((s) => ({ pending: s.pending.filter((p) => p.id !== id) }));

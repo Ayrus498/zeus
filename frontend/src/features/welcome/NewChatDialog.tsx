@@ -67,7 +67,7 @@ export function NewChatDialog() {
   };
   return (
     <Dialog open={open} onOpenChange={(o) => !o && setChatSetup(null)} title={`New ${noun}`} className="w-[min(440px,94vw)]"
-      description={`${project ? `In ${project.name}. ` : chatSetup?.projectId == null ? "No folder needed yet: Zeus-Agent asks for one in the chat if the work needs files. " : ""}Choose how this ${noun} runs. You can change any of it later from the dropdowns above the ${noun}.`}>
+      description={`${project ? `In ${project.name}. ` : chatSetup?.projectId == null ? "No folder needed: files are saved in a folder of the chat's own unless you choose one under the prompt box. " : ""}Choose how this ${noun} runs. You can change any of it later from the dropdowns above the ${noun}.`}>
       <div className="space-y-3 text-sm" data-testid="chat-setup">
         {ollamaUnavailable(ollama) && (
           <div className="rounded-md border border-warn/50 bg-warn/10 px-3 py-2 text-xs" data-testid="no-ollama-notice">
