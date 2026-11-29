@@ -7,6 +7,7 @@ import { useApp } from "../../stores/app";
 import type { Execution } from "../../services/types";
 import { cn } from "../../lib/utils";
 import { Linkify } from "../tools/browser/Linkify";
+import { useBrowser } from "../tools/browser/browserStore";
 
 interface Line { text: string; kind: "cmd" | "out" | "err" | "sys" }
 
@@ -19,6 +20,7 @@ export function TerminalPanel() {
   const [hIdx, setHIdx] = useState(-1);
   const sock = useRef<Socket | null>(null);
   const box = useRef<HTMLDivElement>(null);
+  const tail = useRef("");                                            // what the running command printed so far (a web service saying it started opens in the Browser tool)
   const pid = project?.id;
 
   const loadHistory = () => { if (pid) api.executions(pid).then(setHistory).catch(() => undefined); };
@@ -26,8 +28,8 @@ export function TerminalPanel() {
     if (!pid) return;
     setLines([]); loadHistory();
     sock.current = new Socket(`/ws/terminal/${pid}`, (ev) => {
-      if (ev.type === "command_start") { setRunId(ev.run_id); setLines((l) => [...l, { text: `$ ${ev.command}`, kind: "cmd" }]); }
-      else if (ev.type === "command_output") setLines((l) => [...l, { text: ev.text, kind: ev.stream === "stderr" ? "err" : "out" }]);
+      if (ev.type === "command_start") { tail.current = ""; useBrowser.getState().newRun(); setRunId(ev.run_id); setLines((l) => [...l, { text: `$ ${ev.command}`, kind: "cmd" }]); }
+      else if (ev.type === "command_output") { tail.current = (tail.current + ev.text).slice(-4000); useBrowser.getState().noticeOutput(tail.current); setLines((l) => [...l, { text: ev.text, kind: ev.stream === "stderr" ? "err" : "out" }]); }
       else if (ev.type === "command_end") { setRunId(null); setLines((l) => [...l, { text: `[${ev.status}] exit code ${ev.exit_code} · ${ev.duration}s`, kind: "sys" }]); loadHistory(); bump(); }
       else if (ev.type === "command_denied") setLines((l) => [...l, { text: `Denied: ${ev.reason}`, kind: "sys" }]);
     });

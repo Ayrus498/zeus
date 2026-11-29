@@ -8,7 +8,7 @@ const iconBtn = "grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded
 
 /** A small browser in the right pane: open a web page or a web service (a dev server the agent started, an API, documentation) without leaving Zeus-Agent. */
 export function BrowserTool() {
-  const { history, index, phase, info, error, forced, nonce, open, back, forward, reload, showAnyway } = useBrowser();
+  const { history, index, phase, info, error, forced, nonce, open, back, forward, reload, showAnyway, auto, setAuto } = useBrowser();
   const toast = useApp((s) => s.toast);
   const url = history[index] ?? "";
   const [typed, setTyped] = useState(url);
@@ -26,6 +26,8 @@ export function BrowserTool() {
         <input value={typed} onChange={(e) => setTyped(e.target.value)} onFocus={(e) => e.currentTarget.select()} aria-label="Address" data-testid="browser-address" spellCheck={false}
           placeholder="Web address, e.g. localhost:3000 or https://example.com"
           className="h-7 min-w-0 flex-1 rounded-md border border-border bg-surface-2 px-2 font-mono text-xs outline-none focus:border-accent" />
+        <button type="button" className={`${iconBtn} w-auto px-1.5 text-[10px] font-medium ${auto ? "text-accent" : ""}`} aria-pressed={auto} data-testid="browser-auto" onClick={() => setAuto(!auto)}
+          title={auto ? "Pages the agent writes and web services it starts open here automatically. Click to turn off" : "Automatic opening is off. Click to open pages and web services here as they appear"}>Auto</button>
         <button type="button" className={iconBtn} aria-label="Open in your browser" title="Open in your own browser" disabled={!url} onClick={() => void external(url)}><ExternalLink size={13} /></button>
       </form>
 

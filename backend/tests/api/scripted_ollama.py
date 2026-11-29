@@ -44,7 +44,7 @@ def api(tmp_path, monkeypatch):
         yield {"done": True, "prompt_eval_count": 10, "eval_count": 5, "eval_duration": 50_000_000}
     for name, fn in (("status", status), ("list_models", list_models), ("show", show), ("running", running), ("chat_stream", chat_stream)):
         monkeypatch.setattr(OllamaProvider, name, fn)
-    with TestClient(create_app(tmp_path / "z.db")) as c:
+    with TestClient(create_app(tmp_path / "z.db"), base_url="http://127.0.0.1:8765") as c:     # (the address the app really has: local-only routes check it)
         c.tmp, c.seen = tmp_path, seen
         yield c
 

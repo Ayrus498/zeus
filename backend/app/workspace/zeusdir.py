@@ -26,7 +26,7 @@ VERSION = 1
 UID_RE = re.compile(r"^[0-9a-f]{32}$")
 MAX_SESSION_BYTES = 64 * 1024 * 1024
 ROLES = {"user", "assistant", "tool", "system"}
-SETTING_KEYS = ("ollama_url", "default_model", "default_num_ctx", "auto_code_model", "auto_think_model")
+SETTING_KEYS = ("ollama_url", "default_model", "default_num_ctx", "auto_code_model", "auto_think_model", "orchestrator_workspace", "orchestrator_workspaces")
 DEBOUNCE_S = 1.0
 
 PROJECT_README = """# .zeus
@@ -170,8 +170,8 @@ class ZeusFiles:
     def write_home(self) -> None:
         try:
             doc = {"version": VERSION, **{k: self.db.get_setting(k) for k in SETTING_KEYS},
-                   "projects": [{"path": r["path"], "name": r["name"], "last_opened": r["last_opened"]}
-                                for r in self.db.q("SELECT path,name,last_opened FROM projects ORDER BY last_opened DESC")]}
+                   "projects": [{"path": r["path"], "name": r["name"], "last_opened": r["last_opened"], "kind": r["kind"]}
+                                for r in self.db.q("SELECT path,name,last_opened,kind FROM projects ORDER BY last_opened DESC")]}
             self.home.mkdir(parents=True, exist_ok=True)
             os.chmod(self.home, 0o700)
             _atomic_write(self.home / "settings.json", json.dumps(doc, indent=1))
@@ -201,7 +201,7 @@ class ZeusFiles:
                     continue
                 if not self.db.one("SELECT id FROM projects WHERE path=?", (path,)):
                     lo = pr.get("last_opened") if isinstance(pr.get("last_opened"), (int, float)) else now()
-                    self.db.x("INSERT INTO projects(name,path,last_opened) VALUES(?,?,?)", (Path(path).name, path, lo))
+                    self.db.x("INSERT INTO projects(name,path,last_opened,kind) VALUES(?,?,?,?)", (Path(path).name, path, lo, "orchestrator" if pr.get("kind") == "orchestrator" else "chat"))
                     out["projects"] += 1
         for p in self.db.q("SELECT * FROM projects"):
             out["sessions"] += self.restore_project(p)

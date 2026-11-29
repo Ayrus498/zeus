@@ -20,8 +20,11 @@ def router(ctx) -> APIRouter:
     activity, projects, sessions, zfiles, runtimes, project_perms, proj_or_404 = ctx.activity, ctx.projects, ctx.sessions, ctx.zfiles, ctx.runtimes, ctx.project_perms, ctx.proj_or_404
 
     @r.get("/api/projects")
-    async def list_projects():
-        return projects.list()
+    async def list_projects(kind: str = "chat"):
+        """The projects of one kind: "chat" (the normal projects, the default), "orchestrator", or "all"."""
+        if kind not in ("chat", "orchestrator", "all"):
+            raise HTTPException(400, "kind is chat, orchestrator or all")
+        return projects.list(None if kind == "all" else kind)
 
     @r.post("/api/projects")
     async def add_project(b: AddProject):
@@ -29,6 +32,8 @@ def router(ctx) -> APIRouter:
             p = projects.add(b.path)
         except ProjectError as e:
             raise HTTPException(400, str(e))
+        if p["kind"] == "orchestrator":
+            raise HTTPException(409, f"{p['name']} is an Orchestrator project. Open it from the Orchestrator, where it can also be moved back to the normal projects.")
         zfiles.restore_project(p)      # bring back conversations kept in <project>/.zeus
         zfiles.write_home()
         return p

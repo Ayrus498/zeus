@@ -92,7 +92,7 @@ edit `ALLOWED` in `test_architecture.py` and say why in the commit.
 | MCP servers and their tools | `mcp/` (client), a tool-source hook in `toolchain/` | see `mcp/README.md`; permissions apply to every call |
 | an agent or skill feature (how they are stored, listed, applied) | `workspace/agentkit.py` (files), `api/routes/agentkit.py` (HTTP), applied per run in `api/routes/live.py` (`make_spec`) | `tests/workspace/test_agentkit.py` |
 | a built-in tool | `toolchain/engine.py` (schema + `t_<name>`), authorise through `permissions.py` | `tests/toolchain/`, a line in the agent prompt |
-| multi-agent orchestration | `agents/` (several `AgentSpec`s share one engine, one event bus, one permission manager) | |
+| the Orchestrator (staged development pipeline with approval gates) | `orchestrator/` (stages, state, pipeline; runs `AgentEngine` with one `AgentSpec` per stage), `api/routes/orchestrator.py`, `frontend/src/features/orchestrator/` | `tests/orchestrator/`, the e2e case |
 | retrieval over a project or documents (RAG) | `memory/` (index, retrieval) fed by `documents/` (conversion, chunking) | a `remember`-style tool in `toolchain/` |
 | an HTTP feature | `api/routes/<feature>.py` with `router(ctx)`, mounted in `api/main.py` | request bodies in `schemas.py`, tests in `tests/api/` |
 | a terminal command | an entry in `COMMANDS` in `cli/app.py` and a `cmd_<name>`; its views in `cli/commands/<feature>.py` | `docs/COMMANDS.md` |

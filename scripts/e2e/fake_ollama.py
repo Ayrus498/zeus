@@ -6,6 +6,7 @@ After a tool result it answers "Done." Usage: fake_ollama.py PORT
 """
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -81,6 +82,23 @@ class H(BaseHTTPRequestHandler):
         elif last.startswith("LINK "):                               # an answer that contains a link, for the Browser tool's case
             for t in ("See ", f"[the page]({last[5:].strip()})", " for details"):
                 out({"message": {"role": "assistant", "content": t}, "done": False})
+        elif "REPAIR round" in last and body.get("tools"):                  # the debugger: the test expected the wrong number
+            out({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "edit_file", "arguments": {
+                "path": "tests/test_app.py", "old_str": "== 3", "new_str": "== 2", "reason": "e2e repair"}}}]}, "done": False})
+        elif re.search(r"STAGE (\d) of 7", last) and body.get("tools"):        # the Orchestrator: write this stage's document (and code or tests)
+            n = int(re.search(r"STAGE (\d) of 7", last).group(1))
+            files = [(re.search(r"Write the document at (docs/[\w./-]+?\.md)", last).group(1), "# Stage %d\n\nWritten by the fake model for the e2e run, long enough to count as a document.\n" % n)]
+            if n == 5:
+                files.append(("src/app.py", "def add(a, b):\n    return a + b\n"))
+            if n == 6:
+                files.append(("tests/test_app.py", "from src.app import add\n\n\ndef test_add():\n    assert add(1, 1) == 3\n"))
+            out({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "create_file", "arguments": {"path": p, "content": c, "reason": "e2e"}}} for p, c in files]}, "done": False})
+        elif "WRITE_PAGE" in last and body.get("tools"):                    # an HTML page the agent wrote (it should open in the Browser tool)
+            out({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "create_file", "arguments": {
+                "path": "page.html", "content": "<!doctype html><title>Agent page</title><h1 id=hi>Hello from the agent page</h1>", "reason": "e2e"}}}]}, "done": False})
+        elif "START_SERVER" in last and body.get("tools"):                  # a web service started by a command (it should open in the Browser tool)
+            out({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "run_command", "arguments": {
+                "command": "python3 -u -m http.server 18731 --bind 127.0.0.1", "reason": "e2e"}}}]}, "done": False})
         elif "CREATE" in last and body.get("tools"):
             out({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "create_file", "arguments": {
                 "path": "hello.py", "content": "print('hi from e2e')\n", "reason": "e2e"}}}]}, "done": False})

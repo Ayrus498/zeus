@@ -1,12 +1,14 @@
 import { create } from "zustand";
 import { api } from "../../../services/api";
 import { useApp } from "../../../stores/app";
-import { isOwnOrigin, normalizeUrl } from "./url";
+import { API } from "../../../services/api";
+import { isBrowsable, isOwnOrigin, normalizeUrl, projectRelative, serviceUrl, servedUrl } from "./url";
 import type { WebProbe } from "../../../services/types";
 
 /** idle: nothing opened yet · checking: asking the backend about the address · ready: shown · blocked: the page refuses to be framed · error: it did not answer / not an address */
 export type Phase = "idle" | "checking" | "ready" | "blocked" | "error";
 
+export type BrowserApi = BrowserState;
 interface BrowserState {
   history: string[]; index: number;            // the addresses opened through the tool (a page's own links inside the frame are not visible to us)
   nonce: number;                               // changes to reload the frame
@@ -15,8 +17,18 @@ interface BrowserState {
   open(input: string): boolean;                // a link was clicked or an address typed: show the tool and load it
   back(): void; forward(): void; reload(): void; showAnyway(): void;
   current(): string | null;
+  /** Show pages and local services automatically (the default): an HTML file the agent wrote, or a web service a command started. */
+  auto: boolean; setAuto(on: boolean): void;
+  /** A file of the open conversation, shown in the tool when it is a web page. Returns false for other files. */
+  openFile(path: string, projectPath?: string): boolean;
+  /** Command output that says a web service started: shown once per address and run. */
+  noticeOutput(output: string): void;
+  newRun(): void;
 }
 
+const AUTO_KEY = "zeus.browser.auto";
+const storedAuto = () => { try { return localStorage.getItem(AUTO_KEY) !== "0"; } catch { return true; } };
+const seenServices = new Set<string>();
 let seq = 0;                                   // the newest request wins
 const ownOrigin = () => (typeof window === "undefined" ? "" : window.location.origin);
 
@@ -36,7 +48,7 @@ export const useBrowser = create<BrowserState>((set, get) => {
     }
   }
   return {
-    history: [], index: -1, nonce: 0, phase: "idle", info: null, error: null, forced: false,
+    history: [], index: -1, nonce: 0, phase: "idle", info: null, error: null, forced: false, auto: storedAuto(),
     current: () => get().history[get().index] ?? null,
     open(input) {
       const url = normalizeUrl(input);
@@ -51,5 +63,20 @@ export const useBrowser = create<BrowserState>((set, get) => {
     forward() { const { index, history } = get(); if (index < history.length - 1) { set({ index: index + 1 }); void load(history[index + 1]); } },
     reload() { const u = get().current(); if (u) void load(u); },
     showAnyway() { set({ forced: true, phase: "ready" }); },
+    setAuto(on) { set({ auto: on }); try { localStorage.setItem(AUTO_KEY, on ? "1" : "0"); } catch { /* storage unavailable */ } },
+    openFile(path, projectPath) {
+      const sid = useApp.getState().session?.id;
+      const rel = projectRelative(path, projectPath);
+      if (!sid || !rel || !isBrowsable(rel)) return false;
+      return get().open(servedUrl(API, sid, rel));
+    },
+    newRun() { seenServices.clear(); },
+    noticeOutput(output) {
+      if (!get().auto) return;
+      const url = serviceUrl(output, [new URL(API).origin, ownOrigin()]);
+      if (!url || seenServices.has(url)) return;
+      seenServices.add(url);
+      get().open(url);
+    },
   };
 });

@@ -28,7 +28,9 @@ interface State {
   kitOpen: "agent" | "skill" | null; setKitOpen(k: "agent" | "skill" | null): void; skills: KitItem[]; refreshSkills(): Promise<void>;
   chatSetup: { projectId: number | null } | null; setChatSetup(v: { projectId: number | null } | null): void;      // projectId null = the default folder (the home folder)
   startChat(o: { projectId: number | null; agent?: string | null; model: string | null; num_ctx: number }): Promise<void>;
-  projectsReady: boolean; view: "welcome" | "chat"; setView(v: "welcome" | "chat"): void;
+  projectsReady: boolean; view: "welcome" | "chat" | "orchestrator"; setView(v: "welcome" | "chat" | "orchestrator"): void;
+  /** The Orchestrator's workspace folder (null until chosen): normal projects below it can become Orchestrator projects. */
+  orchWorkspaces: string[]; refreshOrchWorkspace(): Promise<void>; adoptProject(id: number): Promise<void>;
   selectProject(id: number): Promise<void>; addProjectFromPicker(): Promise<void>; addProjectPath(p: string): Promise<void>;
   createProject(parent: string, name: string): Promise<void>; removeProject(id: number): Promise<void>;
   newSession(): Promise<void>; selectSession(id: number): Promise<void>; renameSession(id: number, t: string): Promise<void>; deleteSession(id: number): Promise<void>;
@@ -83,6 +85,11 @@ export function timelineFromMessages(msgs: Awaited<ReturnType<typeof api.message
   return out;
 }
 
+/** The Browser tool, loaded on demand (it imports this store, so it cannot be imported at the top). `onlyIfAuto`: skip when the user turned automatic opening off. */
+function withBrowser(fn: (b: import("../features/tools/browser/browserStore").BrowserApi) => void, onlyIfAuto = false) {
+  void import("../features/tools/browser/browserStore").then((m) => { const b = m.useBrowser.getState(); if (!onlyIfAuto || b.auto) fn(b); });
+}
+
 export const useApp = create<State>((set, get) => {
   const patchLast = (fn: (it: TimelineItem) => TimelineItem | null, pred: (it: TimelineItem) => boolean) =>
     set((s) => {
@@ -114,7 +121,7 @@ export const useApp = create<State>((set, get) => {
     if (ev.type !== "token") flushTokens();            // keep event order: pending text lands before whatever comes next
     switch (ev.type) {
       case "state": set({ running: ev.running, pending: ev.pending.map((p: PermissionRequest) => ({ ...p, session_id: ev.session_id })) }); break;
-      case "run_start": set({ running: true }); break;
+      case "run_start": set({ running: true }); withBrowser((b) => b.newRun()); break;
       case "mission_start":
         set((st) => ({ running: true, timeline: [...st.timeline, { kind: "mission", mid: ev.id, name: ev.name, title: ev.title, objective: ev.objective, criteria: ev.criteria,
           status: "running", round: 0, maxRounds: ev.max_rounds, plan: ev.plan ?? {}, feedback: "", summary: "", doc: st.attachment?.content ?? "" }], attachment: null })); break;
@@ -139,13 +146,20 @@ export const useApp = create<State>((set, get) => {
       case "tool_call":
         set((s) => ({ timeline: [...s.timeline, { kind: "tool", id: `t${seq++}`, name: ev.name, args: ev.args }] })); break;
       case "tool_result":
+        if (ev.ok && (ev.name === "create_file" || ev.name === "edit_file")) {                // an HTML page the agent wrote opens in the Browser tool
+          const call = [...get().timeline].reverse().find((i) => i.kind === "tool" && i.name === ev.name && i.result === undefined);
+          const path = call && call.kind === "tool" ? (call.args as Record<string, unknown> | undefined)?.path : undefined;
+          if (typeof path === "string") withBrowser((b) => b.openFile(path, get().project?.path), true);
+        }
         patchLast((i) => (i.kind === "tool" ? { ...i, result: ev.output, ok: ev.ok } : i), (i) => i.kind === "tool" && i.result === undefined && i.name === ev.name); break;
       case "permission_request": set((s) => ({ pending: [...s.pending, ev as PermissionRequest] })); break;
       case "permission_decision": break;
       case "command_start":
         set((s) => ({ timeline: [...s.timeline, { kind: "command", runId: ev.run_id, command: ev.command, output: "", status: "running" }], rightTab: s.rightTab })); break;
       case "command_output":
-        set((s) => ({ timeline: s.timeline.map((i) => (i.kind === "command" && i.runId === ev.run_id ? { ...i, output: (i.output + ev.text).slice(-20000) } : i)) })); break;
+        set((s) => ({ timeline: s.timeline.map((i) => (i.kind === "command" && i.runId === ev.run_id ? { ...i, output: (i.output + ev.text).slice(-20000) } : i)) }));
+        { const cmd = get().timeline.find((i) => i.kind === "command" && i.runId === ev.run_id); if (cmd && cmd.kind === "command") withBrowser((b) => b.noticeOutput(cmd.output)); }       // a web service started: show it
+        break;
       case "command_end":
         set((s) => ({ timeline: s.timeline.map((i) => (i.kind === "command" && i.runId === ev.run_id ? { ...i, status: ev.status, exitCode: ev.exit_code } : i)) }));
         get().bump(); break;
@@ -203,7 +217,7 @@ export const useApp = create<State>((set, get) => {
     kitOpen: null, setKitOpen: (kitOpen) => set({ kitOpen }), skills: [],
     async refreshSkills() { try { set({ skills: (await api.kit(get().project?.id ?? null)).skills }); } catch { set({ skills: [] }); } },
     chatSetup: null, setChatSetup: (chatSetup) => set({ chatSetup }),
-    projectsReady: false, view: "welcome", setView: (view) => set({ view }),
+    orchWorkspaces: [], projectsReady: false, view: "welcome", setView: (view) => set({ view }),
     projects: [], project: null, sessions: [], session: null, allSessions: {}, perms: null,
     timeline: [], running: false, modelState: "idle", activeModel: null, pending: [], usage: null,
     changes: [], treeVersion: 0, openFile: null, rightTab: "files", settingsOpen: false, settingsView: "endpoint", modelsOpen: false,
@@ -270,8 +284,18 @@ export const useApp = create<State>((set, get) => {
       } catch { started = false; set({ backendUp: false }); setTimeout(() => void get().init(), 1500); return; }
       const settings = await api.settings(); set({ settings });
       await Promise.all([get().refreshOllama(), get().refreshModels()]);
-      const projects = await api.projects(); set({ projects, projectsReady: true });          // the start page lists them; nothing is opened until you choose
+      const projects = await api.projects(); set({ projects, projectsReady: true });
+      void get().refreshOrchWorkspace();          // the start page lists them; nothing is opened until you choose
       setInterval(() => void get().refreshOllama(), 10000);
+    },
+    async refreshOrchWorkspace() { try { set({ orchWorkspaces: (await api.orchWorkspace()).workspaces }); } catch { /* the button just stays hidden */ } },
+    async adoptProject(id) {                                                                // a normal project below the workspace becomes an Orchestrator project and leaves this list
+      try {
+        await api.orchAdopt(id);
+        const [projects] = await Promise.all([api.projects(), get().refreshOrchWorkspace()]);
+        set((s) => ({ projects, ...(s.project?.id === id ? { project: null, session: null, sessions: [], timeline: [], view: "welcome" as const } : {}) }));
+        get().toast("Moved to the Orchestrator. Open it there from the Orchestrator's project list.", "success");
+      } catch (e) { get().toast(String(e instanceof Error ? e.message : e), "error"); }
     },
     async refreshOllama() { try { set({ ollama: await api.ollama() }); } catch { set({ ollama: { connected: false, endpoint: get().settings?.ollama_url ?? "", error: "backend unreachable" } }); } },
     async refreshModels() { try { set({ models: await api.models() }); } catch { set({ models: [] }); } },

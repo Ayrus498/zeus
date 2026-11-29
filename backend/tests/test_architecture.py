@@ -23,7 +23,8 @@ ALLOWED = {
     "workspace": {"core", "toolchain"},
     "agents": {"core", "memory", "modelconnectors", "system", "toolchain"},                  # Auto mode picks models that fit the hardware
     "mcp": {"core", "toolchain"},
-    "api": {"agents", "core", "documents", "maintenance", "memory", "modelconnectors", "modelhub", "system", "toolchain", "workspace"},
+    "orchestrator": {"agents", "core", "toolchain"},                                          # the staged development pipeline: runs the agent engine, never the other way round
+    "api": {"agents", "core", "documents", "maintenance", "memory", "modelconnectors", "modelhub", "orchestrator", "system", "toolchain", "workspace"},
     "cli": {"core"},
     "(root)": {"api"},                                       # app/__main__.py starts the server
 }

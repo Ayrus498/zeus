@@ -72,7 +72,15 @@ Steps 14–15 (close/reopen, resume) were verified by restarting the backend and
 - **Python shim**: Ubuntu has no bare `python`; commands get an appended-PATH shim to `python3` because models habitually write `python`.
 - Monaco is bundled locally (no CDN) with Monarch grammars only; no TS/JSON language-service workers.
 - GPU monitoring: only `nvidia-smi` free/total VRAM is read, for the context warning. No live GPU panel.
-- Not implemented by design (Phase 2): multi-agent orchestration, memory/RAG, dashboards, MCP.
+- Orchestrator (staged pipeline with approval gates), `backend/app/orchestrator/` and `frontend/src/features/orchestrator/`. Not implemented by design: memory/RAG, dashboards, MCP.
+  - Verified (backend pytest `tests/orchestrator/`, vitest, and the e2e case "Zeus-Agentic Orchestrator", all with a scripted/fake model): the seven stages with approval gates and a document each; `state.json`;
+    the JSON Lines run log (`.zeus/orchestrator/runs/<run-id>.jsonl`: time, stage, agent, model, tool, short arguments, result, duration); the stage timeline read from it; verification through the real
+    test runner (permissions apply); at most two repair rounds with the failing test names, the failing files and the relevant spec section, each logged; the read-only analyzer page and the export to
+    `docs/08-run-report.md`; change requests (stage picked from the wording or by the user, `CHANGELOG.md`, only the affected documents rewritten, tests re-run); the window heading "Zeus-Agentic Orchestrator"
+    and the page laid out like a chat session (sidebar, pipeline conversation with a prompt box, right pane with Document, Timeline, Report, the existing Usage panel and Settings).
+  - Not verified: a run against a real Ollama model (including `qwen3-coder:30b`, the default for coding and review when installed, else the default model; configurable in Settings > role models);
+    whether a real model repairs a failing test within two rounds; the native window title in the Tauri build (the `core:window:allow-set-title` permission is added, the packaged app has not been run);
+    the report has no charts (the plan says not before three runs exist).
 
 ## Build and install (verified)
 

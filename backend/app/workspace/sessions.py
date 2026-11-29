@@ -40,7 +40,7 @@ class SessionManager:
     def list(self, project_id: int | None = None) -> list[dict]:
         if project_id:
             return self.db.q("SELECT * FROM sessions WHERE project_id=? ORDER BY updated DESC", (project_id,))
-        return self.db.q("SELECT * FROM sessions ORDER BY updated DESC LIMIT 50")
+        return self.db.q("SELECT s.* FROM sessions s JOIN projects p ON p.id=s.project_id WHERE p.kind='chat' ORDER BY s.updated DESC LIMIT 50")      # the recent chats: not the Orchestrator's own conversations
 
     def update(self, sid: int, **fields) -> dict:
         allowed = {k: v for k, v in fields.items() if k in ("title", "model", "num_ctx") and v is not None}

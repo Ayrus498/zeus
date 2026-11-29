@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from ..guards import require_local_caller
 
 
 def router(ctx) -> APIRouter:
@@ -29,5 +32,15 @@ def router(ctx) -> APIRouter:
         if data is None:
             raise HTTPException(404, "unknown conversation")
         return {"version": data["version"], "unchanged": True} if since and since == data["version"] else data
+
+    @r.get("/api/usage/export")
+    async def usage_export(request: Request, session: int | None = None):
+        """The usage data as one JSON document (a download): one conversation (`?session=<id>`) or all of them. The window's Import button loads it again, on this or another computer."""
+        require_local_caller(request)                                   # it names conversations and folders: only the app itself may read it
+        data = await off_loop(usage.export, session)
+        if data is None:
+            raise HTTPException(404, "unknown conversation")
+        name = f"zeus-usage-{'session-' + str(session) if session is not None else 'all'}.json"
+        return JSONResponse(data, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     return r

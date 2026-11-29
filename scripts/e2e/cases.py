@@ -18,6 +18,24 @@ def model_btn(page):
     return page.get_by_role("button", name="Model").first
 
 
+def orch_project(st, name: str) -> dict:
+    """An Orchestrator project: made inside the Orchestrator's workspace folder (chosen on first use), apart from the normal projects."""
+    ws = st.tmp / "orch-workspace"
+    ws.mkdir(exist_ok=True)
+    http("PUT", f"{st.api}/api/orchestrator/workspace", {"path": str(ws)})
+    return http("POST", f"{st.api}/api/orchestrator/projects", {"name": name})["project"]
+
+
+def drag_card(page, n: int, column: str):
+    """Drag a board card by its title (the buttons on a card are not draggable) onto a column."""
+    a, z = page.get_by_test_id(f"orch-card-{n}").bounding_box(), page.get_by_test_id(f"orch-col-{column}").bounding_box()
+    page.mouse.move(a["x"] + a["width"] / 2, a["y"] + 12)
+    page.mouse.down()
+    page.mouse.move(a["x"] + a["width"] / 2 + 10, a["y"] + 20, steps=3)
+    page.mouse.move(z["x"] + z["width"] / 2, z["y"] + 80, steps=12)
+    page.mouse.up()
+
+
 def pick(page, aria: str, option: str):
     page.get_by_role("button", name=aria).first.click()
     page.get_by_role("option", name=re.compile(option)).first.click()
@@ -456,6 +474,404 @@ def gui_no_folder_chat(c):
     pg.get_by_test_id("folder-none").click()
     pg.wait_for_function("() => document.querySelector('[data-testid=folder-name]')?.innerText === 'No folder'", timeout=15000)
     expect("files are in" in pg.get_by_test_id("folder-note").inner_text(), "its own folder is still there with the file")
+
+
+@case("gui", "Zeus-Agentic Orchestrator: laid out like a chat session, seven approved stages, a failing test repaired, the timeline and report, a change request")
+def gui_orchestrator(c):
+    pg, st = c.page, c.stack
+    proj = orch_project(st, "calcservice")
+    work = Path(proj["path"])
+    http("PUT", f"{st.api}/api/projects/{proj['id']}/permissions", {"mode": "trusted", "custom": {}})
+    pg.goto(st.ui)
+    pg.wait_for_selector("[data-testid=welcome]", timeout=30000)
+    pg.get_by_test_id("welcome-orchestrator").click()                                  # the card sits beside New chat, Open folder and New project
+    pg.get_by_test_id("orchestrator").wait_for(timeout=15000)
+    expect(pg.get_by_test_id("orch-title").inner_text() == "Zeus-Agentic Orchestrator", "the heading names the Orchestrator")
+    expect(pg.title() == "Zeus-Agentic Orchestrator", f"the window title should say so: {pg.title()}")
+    pg.get_by_test_id("orch-right").wait_for(timeout=15000)                            # (the right pane appears with the first data)
+    expect(pg.get_by_test_id("orch-sidebar").count() == 1 and pg.get_by_test_id("orch-stream").count() == 1 and pg.get_by_test_id("orch-prompt").count() == 1 and pg.get_by_test_id("orch-right").count() == 1,
+           "left column, pipeline conversation with a prompt box, and right pane, like a chat session")
+    pg.get_by_test_id("orch-project").filter(has_text="calcservice").click()
+    pg.get_by_test_id("orch-intro").wait_for(timeout=10000)
+    pg.get_by_test_id("orch-tab-settings").click()
+    pg.get_by_test_id("orch-model-coding").select_option("fake-coder:1b")
+    pg.get_by_test_id("orch-test-command").fill(f"{backend_python()} -m pytest -q tests")
+    pg.get_by_test_id("orch-test-command").blur()
+    pg.get_by_test_id("orch-tab-document").click()
+    expect(pg.get_by_test_id("orch-run-2").is_disabled(), "stage 2 cannot start before stage 1 is approved")
+    expect("Approve stage 1" in pg.get_by_test_id("orch-blocked-2").inner_text(), "and it says why")
+    pg.wait_for_timeout(800)                                                            # (the settings are being saved: the box ignores Enter meanwhile)
+    box = pg.get_by_test_id("orch-input")
+    box.fill("A small calculator service with add and subtract")
+    box.press("Enter")                                                                  # the request starts the requirements stage
+    for n in range(1, 4):                                                               # approving a stage starts the next one by itself (no click on Run)
+        pg.wait_for_selector(f"[data-testid=orch-stage-{n}][data-status=review]", timeout=60000)
+        pg.get_by_test_id(f"orch-stage-{n}").locator("header").click()
+        pg.wait_for_function(f"() => document.querySelector('[data-testid=orch-doc]')?.value.includes('Stage {n}')", timeout=10000)
+        pg.get_by_test_id(f"orch-approve-{n}").click()
+        pg.wait_for_selector(f"[data-testid=orch-stage-{n}][data-status=approved]", timeout=15000)
+    pg.wait_for_selector("[data-testid=orch-stage-4][data-status=review]", timeout=60000)   # stage 4 ran on its own and now waits for approval
+    expect(pg.get_by_test_id("orch-stage-5").get_attribute("data-status") == "pending", "stage 5 waits: auto proceed is off")
+    expect(not pg.get_by_test_id("orch-auto").is_checked(), "auto proceed starts unchecked")
+    pg.get_by_test_id("orch-auto").check()                                              # auto proceed: the waiting document is approved and the rest follows, repair included
+    pg.wait_for_selector("[data-testid=orch-stage-7][data-status=approved]", timeout=120000)
+    for n in range(1, 8):
+        expect(pg.get_by_test_id(f"orch-stage-{n}").get_attribute("data-status") == "approved", f"stage {n} should be approved without anybody clicking")
+    expect((work / "docs" / "01-srs.md").exists() and (work / "src" / "app.py").exists() and (work / "tests" / "test_app.py").exists(), "documents, code and tests should be written in the project")
+    results = (work / "docs" / "07-test-results.md").read_text()
+    expect("Verdict: PASSED" in results and "== 2" in (work / "tests" / "test_app.py").read_text(), "the repair should fix the test and verification should pass")
+    pg.get_by_test_id("orch-tab-timeline").click()
+    pg.get_by_test_id("orch-repair").first.wait_for(timeout=10000)
+    expect(pg.get_by_test_id("orch-tests").count() == 2 and "failed" in pg.get_by_test_id("orch-tests").first.inner_text(), "the failing test run and the repair appear on the timeline")
+    expect(pg.get_by_test_id("orch-tl-stage-7").get_attribute("data-status") == "approved", "stage 7 is approved on the timeline")
+    pg.get_by_test_id("orch-tab-report").click()
+    pg.get_by_test_id("orch-report").wait_for(timeout=10000)
+    expect(pg.get_by_test_id("orch-report-row-7").inner_text().count("1") >= 1 and "Repair rounds: 1" in pg.get_by_test_id("orch-report-totals").inner_text(), "the report counts the repair round")
+    pg.get_by_test_id("orch-export").click()
+    pg.wait_for_function("() => document.querySelector('[data-testid=orch-export]')?.innerText.includes('Written')", timeout=10000)
+    expect("Repair rounds: 1" in (work / "docs" / "08-run-report.md").read_text(), "docs/08-run-report.md should be written")
+    pg.get_by_test_id("orch-tab-usage").click()                                         # the existing Usage panel is reused
+    pg.get_by_test_id("orch-tab-document").click()
+    state = json.loads((work / ".zeus" / "orchestrator" / "state.json").read_text())
+    expect(all(v["status"] == "approved" for v in state["stages"].values()), f"every stage should be approved in state.json: {state['stages']}")
+    expect(any((work / ".zeus" / "orchestrator" / "runs").glob("*.jsonl")), "the run log should exist")
+
+    pg.get_by_test_id("orch-mode-change").click()                                       # a change request marks the stages from the code on for redoing
+    pg.get_by_test_id("orch-input").fill("fix the rounding bug in add")
+    pg.get_by_test_id("orch-input").press("Enter")
+    pg.wait_for_selector("[data-testid=orch-stage-5][data-status=stale]", timeout=15000)
+    pg.wait_for_selector("[data-testid=orch-stage-4][data-status=approved]", timeout=5000)
+    expect("fix the rounding bug" in (work / "docs" / "CHANGELOG.md").read_text(), "the change is recorded in docs/CHANGELOG.md")
+    pg.get_by_test_id("orch-tab-document").click()                                      # the Document tab: the documents created (top) and the one picked (below)
+    pg.wait_for_function("() => document.querySelectorAll('[data-testid=orch-doc-item]').length >= 8", timeout=10000)
+    names = pg.locator("[data-testid=orch-doc-item]").evaluate_all("els => els.map(e => e.dataset.name)")
+    expect({"01-srs.md", "07-test-results.md", "08-run-report.md", "CHANGELOG.md"} <= set(names), f"the list should hold every document created: {names}")
+    expect(pg.get_by_test_id("orch-doc-list").bounding_box()["y"] < pg.get_by_test_id("orch-doc").bounding_box()["y"], "the list is above the document")
+    pg.locator("[data-testid=orch-doc-item][data-name='CHANGELOG.md']").click()
+    pg.wait_for_function("() => document.querySelector('[data-testid=orch-doc]')?.value.includes('fix the rounding bug')", timeout=10000)
+    expect(pg.get_by_test_id("orch-doc").get_attribute("readonly") is not None, "a document that is not a stage's is read only")
+    pg.locator("[data-testid=orch-doc-item][data-name='02-system-spec.md']").click()
+    pg.wait_for_function("() => document.querySelector('[data-testid=orch-doc]')?.value.includes('Stage 2')", timeout=10000)
+    expect(pg.get_by_test_id("orch-doc").get_attribute("readonly") is None and pg.get_by_test_id("orch-stage-2").get_attribute("aria-current") == "true", "a stage's document opens editable and selects its stage")
+    pg.get_by_test_id("orch-back").click()
+    pg.get_by_test_id("welcome").wait_for(timeout=10000)
+    expect(pg.title() == "Zeus-Agent", f"the title goes back: {pg.title()}")
+
+
+@case("gui", "Token usage window: Export saves the data as JSON, Import shows a file (not live), and a bad file is refused")
+def gui_usage_export_import(c):
+    pg, st = c.page, c.stack
+    if pg.get_by_test_id("open-usage").count() == 0:
+        if pg.get_by_test_id("welcome").count() == 0:
+            pg.get_by_test_id("go-welcome").click()
+        pg.get_by_test_id("recent-project").first.click()
+        pg.wait_for_selector("[data-testid=model-load-status]", timeout=30000)
+    with pg.context.expect_page() as opened:
+        pg.get_by_test_id("open-usage").click()
+    win = opened.value
+    win.wait_for_load_state()
+    win.get_by_test_id("usage-session").wait_for(timeout=15000)
+    with win.expect_download(timeout=15000) as dl:                                           # Export: the conversation on screen, as a JSON file
+        win.get_by_test_id("usage-export").click()
+    out = st.tmp / "usage-export.json"
+    dl.value.save_as(out)
+    doc = json.loads(out.read_text())
+    expect(doc["format"] == "zeus-usage" and doc["version"] == 1 and doc["scope"] == "session" and len(doc["sessions"]) == 1, f"the file should be a one-conversation usage export: {list(doc)}")
+    turns = doc["sessions"][0]["turns"]
+    expect(turns and turns[0]["prompt_tokens"] == 11 and turns[0]["completion_tokens"] == 7 and str(st.tmp) not in out.read_text(), "the file holds the model calls and no folder paths")
+    win.get_by_test_id("usage-note").wait_for(timeout=5000)
+    expect("Saved" in win.get_by_test_id("usage-note").inner_text(), "the window says where it went")
+
+    doc["sessions"][0]["title"] = "From another computer"                                 # a file made elsewhere
+    other = st.tmp / "usage-other.json"
+    other.write_text(json.dumps(doc))
+    win.get_by_test_id("usage-import-input").set_input_files(str(other))
+    win.get_by_test_id("usage-imported-banner").wait_for(timeout=10000)
+    expect("usage-other.json" in win.get_by_test_id("usage-imported-banner").inner_text() and win.get_by_test_id("usage-live").get_attribute("data-live") == "file", "the banner names the file and the window is no longer live")
+    win.get_by_test_id("usage-session").wait_for(timeout=10000)
+    for title in ("Tokens per response", "Response latency", "Where the time went"):
+        expect(win.get_by_role("img", name=title).count() == 1, f"the imported data should be charted: {title}")
+    expect("fake-coder" in win.locator("[data-testid=usage-table] tbody tr").first.inner_text(), "the imported calls are listed")
+    expect("From another computer" in win.get_by_label("Conversation").inner_text(), "the picker lists the imported conversation")
+
+    bad = st.tmp / "usage-bad.json"                                                        # a file that is not a usage export
+    bad.write_text('{"hello": "world"}')
+    win.get_by_test_id("usage-import-input").set_input_files(str(bad))
+    win.wait_for_function("() => document.querySelector('[data-testid=usage-note]')?.innerText.includes('not a Zeus-Agent token usage export')", timeout=5000)
+    expect(win.get_by_test_id("usage-imported-banner").count() == 1, "a refused file leaves what was on screen")
+
+    win.get_by_test_id("usage-back-live").click()
+    win.get_by_test_id("usage-imported-banner").wait_for(state="detached", timeout=5000)
+    win.wait_for_function("() => document.querySelector('[data-testid=usage-live]')?.dataset.live === 'on'", timeout=10000)
+    win.close()
+
+
+@case("gui", "Orchestrator: creating a project from inside it stays in the Orchestrator (it does not switch to a chat session)")
+def gui_orchestrator_stays(c):
+    pg, st = c.page, c.stack
+    pg.goto(st.ui)
+    pg.wait_for_selector("[data-testid=welcome]", timeout=30000)
+    pg.get_by_test_id("welcome-orchestrator").click()
+    pg.get_by_test_id("orch-sidebar").wait_for(timeout=15000)
+    ws = st.tmp / "orch-workspace"
+    ws.mkdir(exist_ok=True)
+    http("PUT", f"{st.api}/api/orchestrator/workspace", {"path": str(ws)})              # (the native folder picker cannot be driven: choose it through the API)
+    pg.reload()
+    pg.get_by_test_id("welcome").wait_for(timeout=30000)
+    pg.get_by_test_id("welcome-orchestrator").click()
+    pg.get_by_test_id("orch-workspace-path").wait_for(timeout=15000)
+    pg.get_by_test_id("orch-new-project").click()
+    pg.get_by_test_id("orch-new-name").fill("stayproj")
+    expect(str(ws) in pg.get_by_test_id("orch-new-path").inner_text(), "the dialog shows the folder inside the workspace")
+    pg.get_by_test_id("orch-new-create").click()
+    pg.get_by_test_id("orch-project").filter(has_text="stayproj").wait_for(timeout=15000)
+    pg.wait_for_function("() => document.querySelector('[data-testid=orch-project][data-active=true]')?.innerText.includes('stayproj')", timeout=10000)
+    expect((ws / "stayproj").is_dir(), "the folder is made inside the workspace")
+    expect(pg.get_by_test_id("orch-title").is_visible() and pg.get_by_test_id("model-load-status").count() == 0 and pg.get_by_test_id("chat-setup").count() == 0,
+           "the new project is selected in the Orchestrator, not opened as a chat")
+    pg.wait_for_function("() => document.querySelector('[data-testid=orch-project-line]')?.innerText.includes('stayproj')", timeout=10000)      # and the pipeline shows it
+
+
+@case("gui", "Orchestrator projects and normal projects are kept apart; a normal project inside the workspace can become an Orchestrator project and go back")
+def gui_orchestrator_kinds(c):
+    pg, st = c.page, c.stack
+    ws = st.tmp / "orch-workspace"
+    ws.mkdir(exist_ok=True)
+    http("PUT", f"{st.api}/api/orchestrator/workspace", {"path": str(ws)})
+    inside, outside = ws / "chatinside", st.tmp / "chatoutside"
+    inside.mkdir(exist_ok=True)
+    outside.mkdir(exist_ok=True)
+    http("POST", f"{st.api}/api/projects", {"path": str(inside)})
+    http("POST", f"{st.api}/api/projects", {"path": str(outside)})
+    http("POST", f"{st.api}/api/orchestrator/projects", {"name": "pipeonly"})
+    pg.goto(st.ui)
+    pg.wait_for_selector("[data-testid=welcome]", timeout=30000)
+    pg.get_by_test_id("recent-project").first.wait_for(timeout=15000)
+    recent = pg.get_by_test_id("recent-project").all_inner_texts()
+    expect(any("chatinside" in t for t in recent) and not any("pipeonly" in t for t in recent), f"the start page lists normal projects only: {recent}")
+    pg.get_by_test_id("recent-project").filter(has_text="chatinside").click()          # the chat sidebar: only the project below the workspace can become an Orchestrator project
+    pg.get_by_test_id("go-welcome").wait_for(timeout=30000)
+    row = pg.locator("div.group").filter(has_text="chatinside").first
+    row.hover()
+    expect(row.get_by_test_id("make-orchestrator").count() == 1, "a project below the workspace offers Make Orchestrator project")
+    expect(pg.locator("div.group").filter(has_text="chatoutside").first.get_by_test_id("make-orchestrator").count() == 0, "a project outside the workspace does not")
+    expect(pg.locator("div.group").filter(has_text="pipeonly").count() == 0, "an Orchestrator project is not in the normal list")
+    row.get_by_test_id("make-orchestrator").click(force=True)
+    pg.get_by_test_id("confirm-ok").click()
+    pg.get_by_test_id("welcome").wait_for(timeout=15000)                               # it leaves the chat list (and the open one closes)
+    expect(not any("chatinside" in t for t in pg.get_by_test_id("recent-project").all_inner_texts()), "it is gone from the normal projects")
+    pg.get_by_test_id("welcome-orchestrator").click()
+    pg.get_by_test_id("orch-project").filter(has_text="chatinside").wait_for(timeout=15000)
+    expect(pg.get_by_test_id("orch-project").filter(has_text="pipeonly").count() == 1, "the Orchestrator lists its projects")
+    expect(pg.get_by_test_id("orch-project").filter(has_text="chatoutside").count() == 0, "and not the normal ones")
+    pg.get_by_test_id("orch-project").filter(has_text="chatinside").hover()
+    pg.get_by_test_id("orch-release").first.click(force=True)                           # and back
+    pg.wait_for_function("() => [...document.querySelectorAll('[data-testid=orch-project]')].every(e => !e.innerText.includes('chatinside'))", timeout=10000)
+    pg.get_by_test_id("orch-candidates").wait_for(timeout=10000)
+    expect("chatinside" in pg.get_by_test_id("orch-candidates").inner_text(), "it is offered again under Normal projects in the workspace")
+    pg.get_by_test_id("orch-adopt").first.click()                                       # adopt from the Orchestrator side
+    pg.get_by_test_id("orch-project").filter(has_text="chatinside").wait_for(timeout=10000)
+
+
+@case("gui", "Orchestrator studio: several workspace folders, several pipelines in a project, every agent, log and flow in one place")
+def gui_orchestrator_studio(c):
+    pg, st = c.page, c.stack
+    ws2 = st.tmp / "orch-workspace-2"
+    ws2.mkdir(exist_ok=True)
+    http("PUT", f"{st.api}/api/orchestrator/workspace", {"path": str(ws2)})              # a second workspace folder (the first is already set by the earlier cases)
+    a = http("POST", f"{st.api}/api/orchestrator/projects", {"name": "studio-a"})["project"]
+    b = http("POST", f"{st.api}/api/orchestrator/projects", {"name": "studio-b", "workspace": str(ws2)})["project"]
+    for pr in (a, b):
+        http("PUT", f"{st.api}/api/projects/{pr['id']}/permissions", {"mode": "trusted", "custom": {}})
+        http("PUT", f"{st.api}/api/orchestrator/{pr['id']}/setup", {"request": f"build {pr['name']}", "models": {"coding": "fake-coder:1b"}})
+    pg.goto(st.ui)
+    pg.wait_for_selector("[data-testid=welcome]", timeout=30000)
+    pg.get_by_test_id("welcome-orchestrator").click()
+    pg.get_by_test_id("orch-sidebar").wait_for(timeout=15000)
+    expect(pg.get_by_test_id("orch-workspace-item").count() >= 2, "several workspace folders are listed")
+    pg.get_by_test_id("orch-project").filter(has_text="studio-a").click()                # a second pipeline in studio-a, from the sidebar
+    pg.get_by_test_id("orch-new-pipeline").first.click()
+    pg.get_by_test_id("name-input").fill("Export feature")
+    pg.get_by_test_id("name-ok").click()
+    pg.locator("[data-testid=orch-pipeline][data-pipeline=export-feature]").wait_for(timeout=10000)
+    pg.wait_for_function("() => document.querySelector('[data-testid=orch-project-line]')?.innerText.includes('Export feature')", timeout=10000)
+    pg.get_by_test_id("orch-input").fill("Add a CSV export")                             # the request of this pipeline starts its stage 1
+    pg.get_by_test_id("orch-input").press("Enter")
+    pg.wait_for_selector("[data-testid=orch-stage-1][data-status=review]", timeout=60000)
+    expect((Path(a["path"]) / "docs" / "export-feature" / "01-srs.md").exists() and not (Path(a["path"]) / "docs" / "01-srs.md").exists(), "the second pipeline writes in its own docs folder")
+    pg.locator("[data-testid=orch-pipeline][data-pipeline=main]").first.click()          # the main pipeline of the same project is separate: it has not started
+    pg.wait_for_selector("[data-testid=orch-stage-1][data-status=pending]", timeout=10000)
+    http("POST", f"{st.api}/api/orchestrator/{b['id']}/stages/1/run", {"feedback": ""})  # and another project in the other workspace runs too
+    for _ in range(100):
+        v = http("GET", f"{st.api}/api/orchestrator/{b['id']}")
+        if v["stages"][0]["status"] == "review":
+            break
+        time.sleep(0.2)
+
+    pg.get_by_test_id("orch-studio-button").click()                                     # the studio
+    pg.get_by_test_id("orch-studio").wait_for(timeout=10000)
+    expect(pg.get_by_test_id("orch-title").inner_text() == "Zeus-Agentic Orchestrator", "the heading stays")
+    pg.wait_for_function("() => document.querySelectorAll('[data-testid=studio-card]').length >= 3", timeout=15000)
+    cards = pg.locator("[data-testid=studio-card]").evaluate_all("els => els.map(e => e.dataset.project + '/' + e.dataset.pipeline)")
+    expect({"studio-a/main", "studio-a/export-feature", "studio-b/main"} <= set(cards), f"the studio lists every pipeline of every workspace: {cards}")
+    expect(pg.get_by_test_id("studio-workspace").count() >= 2, "grouped by workspace folder")
+    expect(pg.get_by_test_id("studio-workspace-badge").count() >= 1, "the workspace group says something waits to be approved")
+    pg.wait_for_function("() => document.querySelector('[data-testid=orch-workspace-badge]') && document.querySelector('[data-testid=orch-studio-badge]')", timeout=10000)   # (the sidebar polls every 4 s)
+    expect(pg.get_by_test_id("orch-workspace-badge").count() >= 1 and pg.get_by_test_id("orch-studio-badge").count() == 1, "the workspace folder and the Studio button carry the marker too")
+    waiting = int(pg.get_by_test_id("studio-tile-waiting").inner_text().split()[0])
+    expect(waiting >= 2, f"two documents wait for approval: {waiting}")
+    card = pg.locator("[data-testid=studio-card][data-project=studio-b]").first
+    expect("Waiting for your approval" in card.get_by_test_id("studio-status").inner_text(), "the card says what it waits for")
+    card.click()
+    pg.get_by_test_id("studio-flow").wait_for(timeout=5000)
+    expect("studio-b" in pg.get_by_test_id("studio-flow").inner_text() and pg.get_by_test_id("studio-flow").get_by_test_id("flow-node-1").get_attribute("data-status") == "review", "the flow of the selected pipeline")
+    expect(pg.get_by_test_id("studio-agents-idle").count() == 1, "no agent is working now")
+    pg.get_by_test_id("studio-log-creations").click()                                    # the creation log: the documents the agents wrote
+    pg.wait_for_function("() => [...document.querySelectorAll('[data-testid=studio-log-item]')].some(e => e.innerText.includes('docs/export-feature/01-srs.md'))", timeout=15000)
+    items = " ".join(pg.get_by_test_id("studio-log-item").all_inner_texts())
+    expect("docs/01-srs.md" in items and "created" in items, f"the creation log lists the files made by the agents: {items[:200]}")
+    pg.get_by_test_id("studio-log-activity").click()
+    pg.wait_for_function("() => [...document.querySelectorAll('[data-testid=studio-log-item]')].some(e => e.innerText.includes('requirements analyst started stage 1'))", timeout=15000)
+    pg.get_by_test_id("studio-log-filter").select_option(index=1)
+    expect(pg.get_by_test_id("studio-log-item").count() >= 1, "the log can be filtered to one pipeline")
+
+    http("POST", f"{st.api}/api/orchestrator/{b['id']}/stages/1/approve", {})            # an agent working shows up under "Agents at work"
+    pg.wait_for_function("() => document.querySelector('[data-testid=studio-tile-running]')?.innerText.startsWith('1') || document.querySelector('[data-testid=studio-agent]') || document.querySelector('[data-testid=studio-tile-waiting]')", timeout=20000)
+    card.get_by_test_id("studio-open").click()                                           # Open goes to that pipeline
+    pg.get_by_test_id("orch-stream").wait_for(timeout=10000)
+    pg.wait_for_function("() => document.querySelector('[data-testid=orch-project-line]')?.innerText.includes('studio-b')", timeout=10000)
+    expect(pg.get_by_test_id("orch-studio").count() == 0, "back in the pipeline view")
+
+
+@case("gui", "Orchestrator: a yellow exclamation mark for pending approvals, a Kanban board of the phases, and panes that can be resized with the mouse")
+def gui_orchestrator_board_and_panes(c):
+    pg, st = c.page, c.stack
+    proj = orch_project(st, "kanbanproj")
+    work = Path(proj["path"])
+    http("PUT", f"{st.api}/api/projects/{proj['id']}/permissions", {"mode": "trusted", "custom": {}})
+    http("PUT", f"{st.api}/api/orchestrator/{proj['id']}/setup", {"request": "A tiny library", "models": {"coding": "fake-coder:1b"}})
+    pg.goto(st.ui)
+    pg.wait_for_selector("[data-testid=welcome]", timeout=30000)
+    pg.get_by_test_id("welcome-orchestrator").click()
+    row = pg.get_by_test_id("orch-project").filter(has_text="kanbanproj")
+    row.click()
+    pg.get_by_test_id("orch-right").wait_for(timeout=15000)
+    expect(row.get_by_test_id("orch-pending-badge").count() == 0 and pg.get_by_test_id("orch-waiting").count() == 0, "nothing waits for approval yet: no exclamation mark")
+
+    pg.get_by_test_id("orch-run-1").click()                                             # stage 1 writes its document and waits
+    pg.wait_for_selector("[data-testid=orch-stage-1][data-status=review]", timeout=60000)
+    row.get_by_test_id("orch-pending-badge").wait_for(timeout=10000)
+    expect("1 document" in (row.get_by_test_id("orch-pending-badge").get_attribute("title") or ""), "the exclamation mark next to the project says how many wait")
+    expect("1 approval needed" in pg.get_by_test_id("orch-waiting").inner_text(), "and so does the header")
+
+    pg.get_by_test_id("orch-layout-board").click()                                      # the board
+    pg.get_by_test_id("orch-board").wait_for(timeout=5000)
+    counts = {k: pg.get_by_test_id(f"orch-col-count-{k}").inner_text() for k in ("todo", "progress", "approval", "failed", "done")}
+    expect(counts == {"todo": "6", "progress": "0", "approval": "1", "failed": "0", "done": "0"}, f"the phases sit in their columns: {counts}")
+    drag_card(pg, 1, "progress")    # not allowed: it is written already; the board says why and nothing changes
+    pg.get_by_text("Redo with feedback").first.wait_for(timeout=5000)                 # the board says why
+    expect(pg.get_by_test_id("orch-col-count-approval").inner_text() == "1", "a refused drop changes nothing")
+    drag_card(pg, 1, "done")        # drop on Done = approve; the next stage starts by itself
+    pg.wait_for_function("() => document.querySelector('[data-testid=orch-col-count-done]')?.innerText === '1'", timeout=15000)
+    pg.wait_for_function("() => document.querySelector('[data-testid=orch-col-count-approval]')?.innerText === '1' && document.querySelector('[data-testid=orch-card-2]')?.dataset.status === 'review'", timeout=60000)
+    expect(pg.get_by_test_id("orch-col-count-todo").inner_text() == "5", "the board follows the pipeline")
+    pg.get_by_test_id("orch-card-approve-2").click()                                    # the button on the card does the same
+    pg.wait_for_function("() => document.querySelector('[data-testid=orch-col-count-done]')?.innerText === '2'", timeout=15000)
+    pg.get_by_test_id("orch-layout-pipeline").click()
+    pg.get_by_test_id("orch-stage-1").wait_for(timeout=5000)
+
+    left, right = pg.get_by_test_id("orch-sidebar").bounding_box()["width"], pg.get_by_test_id("orch-right").bounding_box()["width"]   # the panes follow the mouse
+    handle = pg.get_by_role("separator", name="Resize left pane").bounding_box()
+    pg.mouse.move(handle["x"] + 1, handle["y"] + 200)
+    pg.mouse.down()
+    pg.mouse.move(handle["x"] + 101, handle["y"] + 200, steps=6)
+    pg.mouse.up()
+    wider = pg.get_by_test_id("orch-sidebar").bounding_box()["width"]
+    expect(95 <= wider - left <= 105, f"dragging the left edge 100px right should widen the left pane by about 100px: {left} -> {wider}")
+    handle = pg.get_by_role("separator", name="Resize right pane").bounding_box()
+    pg.mouse.move(handle["x"] + 1, handle["y"] + 200)
+    pg.mouse.down()
+    pg.mouse.move(handle["x"] - 79, handle["y"] + 200, steps=6)
+    pg.mouse.up()
+    wider_r = pg.get_by_test_id("orch-right").bounding_box()["width"]
+    expect(75 <= wider_r - right <= 85, f"dragging the right edge 80px left should widen the right pane by about 80px: {right} -> {wider_r}")
+    pg.reload()
+    pg.get_by_test_id("welcome").wait_for(timeout=30000)
+    pg.get_by_test_id("welcome-orchestrator").click()
+    pg.get_by_test_id("orch-project").filter(has_text="kanbanproj").click()
+    pg.get_by_test_id("orch-right").wait_for(timeout=15000)
+    expect(abs(pg.get_by_test_id("orch-sidebar").bounding_box()["width"] - wider) <= 1 and abs(pg.get_by_test_id("orch-right").bounding_box()["width"] - wider_r) <= 1, "the widths are remembered")
+    handle = pg.get_by_role("separator", name="Resize left pane").bounding_box()
+    pg.mouse.dblclick(handle["x"] + 1, handle["y"] + 200)
+    expect(abs(pg.get_by_test_id("orch-sidebar").bounding_box()["width"] - 200) <= 1, "a double click puts the pane back to its smallest width")
+
+
+@case("gui", "Browser tool opens a generated page and a started web service by itself; the file tree has an open-in-browser button and a right-click menu")
+def gui_browser_auto_and_file_menu(c):
+    pg, st = c.page, c.stack
+    proj = next(p for p in http("GET", f"{st.api}/api/projects") if p["path"].endswith("/proj"))
+    http("PUT", f"{st.api}/api/projects/{proj['id']}/permissions", {"mode": "trusted", "custom": {}})
+    (st.project_dir / "plain.py").write_text("print(1)\n")
+    enter(pg, st.ui)
+    pg.get_by_role("button", name="Files", exact=True).first.click()
+
+    send(pg, "WRITE_PAGE please")                                                      # an HTML file the agent wrote opens in the Browser tool
+    pg.get_by_test_id("browser-frame").wait_for(timeout=30000)
+    frame = pg.frame_locator("[data-testid=browser-frame]")
+    frame.locator("#hi").wait_for(timeout=15000)
+    expect("Hello from the agent page" in frame.locator("#hi").inner_text(), "the generated page should show in the tool")
+    expect("/serve/page.html" in pg.get_by_test_id("browser-address").input_value(), "the address is the served project file")
+    pg.get_by_test_id("browser-auto").wait_for()
+
+    pg.get_by_role("button", name="Files", exact=True).first.click()                  # the open-in-browser button sits at the right of the HTML file
+    row = pg.locator("[data-testid=tree-row][data-path='page.html']")
+    row.wait_for(timeout=15000)
+    expect(pg.locator("[data-testid=tree-row][data-path='plain.py'] [data-testid=open-in-browser]").count() == 0, "only web pages get the button")
+    box, btn = row.bounding_box(), row.get_by_test_id("open-in-browser").bounding_box()
+    expect(btn["x"] > box["x"] + box["width"] * 0.7, f"the button belongs at the right end of the row: row {box}, button {btn}")
+    pg.get_by_role("button", name="Browser", exact=True).first.click()
+    pg.get_by_test_id("browser-address").fill("about:blank")
+    pg.get_by_role("button", name="Files", exact=True).first.click()
+    row.get_by_test_id("open-in-browser").click()
+    pg.get_by_test_id("browser-frame").wait_for(timeout=15000)
+    expect("/serve/page.html" in pg.get_by_test_id("browser-address").input_value(), "the button opens the file in the Browser tool")
+
+    pg.get_by_role("button", name="Files", exact=True).first.click()
+    row.click(button="right")                                                          # the right-click menu of a file
+    pg.get_by_test_id("context-menu").wait_for(timeout=5000)
+    for tid in ("ctx-open", "ctx-open-browser", "ctx-reveal", "ctx-open-with", "ctx-copy-path", "ctx-copy-rel", "ctx-rename", "ctx-delete"):
+        expect(pg.get_by_test_id(tid).count() == 1, f"the file menu should offer {tid}")
+    pg.keyboard.press("Escape")
+    pg.get_by_test_id("context-menu").wait_for(state="detached", timeout=5000)
+    pg.locator("[data-testid=tree-row][data-path='plain.py']").click(button="right")   # not a web page: no open-in-browser entry
+    pg.get_by_test_id("context-menu").wait_for(timeout=5000)
+    expect(pg.get_by_test_id("ctx-open-browser").count() == 0, "a .py file has no Open in browser")
+    pg.keyboard.press("Escape")
+
+    pg.locator("[data-testid=tree-row][data-path='page.html']").click(button="right")  # rename, then delete through the menu
+    pg.get_by_test_id("ctx-rename").click()
+    pg.get_by_test_id("name-input").fill("renamed.html")
+    pg.get_by_test_id("name-ok").click()
+    pg.locator("[data-testid=tree-row][data-path='renamed.html']").wait_for(timeout=15000)
+    expect((st.project_dir / "renamed.html").exists() and not (st.project_dir / "page.html").exists(), "the file should be renamed on disk")
+    pg.locator("[data-testid=tree-row][data-path='renamed.html']").click(button="right")
+    pg.get_by_test_id("ctx-delete").click()
+    pg.get_by_test_id("confirm-ok").click()
+    pg.locator("[data-testid=tree-row][data-path='renamed.html']").wait_for(state="detached", timeout=15000)
+    expect(not (st.project_dir / "renamed.html").exists(), "the file should be gone")
+    pg.get_by_test_id("file-tree").click(button="right", position={"x": 20, "y": 400})   # the empty area: new file / folder
+    pg.get_by_test_id("ctx-new-file").click()
+    pg.get_by_test_id("name-input").fill("fresh.txt")
+    pg.get_by_test_id("name-ok").click()
+    pg.locator("[data-testid=tree-row][data-path='fresh.txt']").wait_for(timeout=15000)
+
+    pg.get_by_role("button", name="Browser", exact=True).first.click()                 # a web service started by a command opens by itself
+    pg.get_by_test_id("browser-address").fill("about:blank")
+    send(pg, "START_SERVER please")
+    pg.wait_for_function("() => document.querySelector('[data-testid=browser-address]')?.value.includes('18731')", timeout=30000)
+    pg.get_by_test_id("browser-frame").wait_for(timeout=20000)
+    pg.get_by_role("button", name=re.compile("Stop")).click()                          # the server keeps running until stopped
+    pg.wait_for_selector("text=Generation stopped", timeout=20000)
 
 
 @case("gui", "New agent and Skills: saved as files in the project's .zeus or ~/.zeus, an agent can start a chat, /<skill> applies a skill")

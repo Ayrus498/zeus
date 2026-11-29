@@ -41,6 +41,7 @@ class ApiContext:
         self.downloads = DownloadManager(db)
         self.zfiles = zfiles = ZeusFiles(db)
         self.restored = zfiles.restore_home()          # settings / projects / sessions found in ~/.zeus and <project>/.zeus
+        self.projects.backfill_kinds()                 # projects that already have a pipeline are Orchestrator projects
         self.sessions.files = zfiles
         db.on_recreated = zfiles.restore_home
         self.loader = ModelLoader()

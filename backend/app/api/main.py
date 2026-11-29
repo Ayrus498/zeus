@@ -9,9 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..core import config
 from .context import ApiContext
-from .routes import agentkit, auto, benchmarks, browser, documents, live, maintenance, memory, models, ollama, sessions, system, usage, workspace
+from .routes import agentkit, auto, benchmarks, browser, documents, files, live, maintenance, memory, models, ollama, orchestrator, sessions, system, usage, workspace
 
-ROUTERS = (system, ollama, auto, benchmarks, models, workspace, sessions, memory, documents, maintenance, agentkit, live, browser, usage)
+ROUTERS = (system, ollama, auto, benchmarks, models, workspace, sessions, memory, documents, maintenance, agentkit, live, browser, usage, orchestrator, files)
 
 
 def create_app(db_path=None) -> FastAPI:

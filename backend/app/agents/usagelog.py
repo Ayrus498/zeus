@@ -9,6 +9,8 @@ from ..core import config
 from ..core.database import Database, now
 
 log = logging.getLogger("zeus.usage")
+EXPORT_FORMAT, EXPORT_VERSION = "zeus-usage", 1
+EXPORT_TURNS = 20000                                 # model calls kept per conversation in an export (the newest)
 KEEP = 500                                           # turns sent to the window for one conversation (the summary covers all of them)
 
 
@@ -48,6 +50,29 @@ class UsageLog:
                       (session_id, now(), model, ctx, prompt, comp, first_ms, total_ms, load_ms, pe_ms, ev_ms, round(tps, 2) if tps else None, tool_calls))
         except Exception:                                                  # noqa: BLE001
             log.exception("could not record the usage of a model call")
+
+    # ------------------------------------------------------------------ export
+    def export(self, sid: int | None = None) -> dict | None:
+        """Everything the Token usage window shows, as one document that `Import` in the window can load again: one conversation (`sid`) or all of them.
+        Plain JSON with every model call (no ids, no folder paths: the folder's name only). None when `sid` is unknown."""
+        if sid is not None:
+            rows = self.db.q("SELECT s.id, s.title, s.model, s.num_ctx, s.created, s.updated, s.input_tokens, s.output_tokens, p.name AS project, p.path AS project_path FROM sessions s"
+                             " JOIN projects p ON p.id=s.project_id WHERE s.id=?", (sid,))
+            if not rows:
+                return None
+        else:
+            rows = self.db.q("SELECT s.id, s.title, s.model, s.num_ctx, s.created, s.updated, s.input_tokens, s.output_tokens, p.name AS project, p.path AS project_path FROM sessions s"
+                             " JOIN projects p ON p.id=s.project_id ORDER BY s.updated DESC LIMIT 1000")
+        scratch = str(config.SCRATCH_DIR.resolve())
+        out = []
+        for r in rows:
+            has_folder = r.pop("project_path") != scratch
+            turns = self.db.q("SELECT * FROM (SELECT created, model, ctx, prompt_tokens, completion_tokens, first_token_ms, total_ms, load_ms, prompt_eval_ms, eval_ms, tokens_per_sec,"
+                              " tool_calls, id FROM turns WHERE session_id=? ORDER BY id DESC LIMIT ?) ORDER BY id", (r["id"], EXPORT_TURNS))
+            for t in turns:
+                t.pop("id")
+            out.append({**r, "project": r["project"] if has_folder else None, "has_folder": has_folder, "turns": turns})
+        return {"format": EXPORT_FORMAT, "version": EXPORT_VERSION, "exported": now(), "app_version": config.VERSION, "scope": "session" if sid is not None else "all", "sessions": out}
 
     # ------------------------------------------------------------------ reading
     def sessions(self, limit: int = 200) -> dict:

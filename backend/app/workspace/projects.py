@@ -35,7 +35,7 @@ class ProjectManager:
         return {"readable": os.access(p, os.R_OK), "writable": os.access(p, os.W_OK),
                 "is_git": (p / ".git").exists()}
 
-    def add(self, path: str) -> dict:
+    def add(self, path: str, kind: str = "chat") -> dict:
         p = self.validate(path)
         if self.is_scratch(str(p)):
             raise ProjectError("that is Zeus-Agent's own scratch folder: choose a folder of your own")
@@ -43,8 +43,31 @@ class ProjectManager:
         if row:
             self.db.x("UPDATE projects SET last_opened=? WHERE id=?", (now(), row["id"]))
             return self.get(row["id"])
-        pid = self.db.x("INSERT INTO projects(name,path,last_opened) VALUES(?,?,?)", (p.name, str(p), now()))
+        pid = self.db.x("INSERT INTO projects(name,path,last_opened,kind) VALUES(?,?,?,?)", (p.name, str(p), now(), kind))
         return self.get(pid)
+
+    def set_kind(self, pid: int, kind: str) -> None:
+        if kind not in ("chat", "orchestrator"):
+            raise ProjectError("unknown project kind")
+        self.db.x("UPDATE projects SET kind=? WHERE id=?", (kind, pid))
+
+    def backfill_kinds(self) -> int:
+        """Projects that already have an Orchestrator pipeline (from before the two kinds were kept apart) are Orchestrator projects."""
+        n = 0
+        for r in self.db.q("SELECT id, path FROM projects WHERE kind='chat'"):
+            if (Path(r["path"]) / ".zeus" / "orchestrator" / "state.json").is_file() and not self.is_scratch(r["path"]):
+                self.set_kind(r["id"], "orchestrator")
+                n += 1
+        return n
+
+    @staticmethod
+    def inside(path: str, folder: str) -> bool:
+        """Is `path` the folder itself or somewhere below it (symlinks resolved)?"""
+        try:
+            Path(path).resolve().relative_to(Path(folder).resolve())
+            return True
+        except (ValueError, OSError):
+            return False
 
     def row(self, pid: int) -> dict | None:
         """The bare database row (no access flags added, None when unknown), unlike `get`."""
@@ -59,7 +82,7 @@ class ProjectManager:
     def set_permissions(self, pid: int, mode: str, custom: dict) -> None:
         self.db.x("UPDATE projects SET permission_mode=?, custom_permissions=? WHERE id=?", (mode, json.dumps(custom), pid))
 
-    def create(self, parent: str, name: str) -> dict:
+    def create(self, parent: str, name: str, kind: str = "chat") -> dict:
         if not name or "/" in name or name in (".", "..") or "\x00" in name:
             raise ProjectError("invalid project name")
         par = self.validate(parent)
@@ -69,7 +92,7 @@ class ProjectManager:
         if target.exists():
             raise ProjectError(f"already exists: {target}")
         target.mkdir()
-        return self.add(str(target))
+        return self.add(str(target), kind)
 
     @staticmethod
     def is_scratch(path: str) -> bool:
@@ -85,8 +108,9 @@ class ProjectManager:
         pid = row["id"] if row else self.db.x("INSERT INTO projects(name,path,last_opened) VALUES(?,?,?)", ("No folder yet", str(config.SCRATCH_DIR.resolve()), now()))
         return self.get(pid)
 
-    def list(self) -> list[dict]:
-        rows = [r for r in self.db.q("SELECT * FROM projects ORDER BY last_opened DESC") if not self.is_scratch(r["path"])]   # the scratch project is not a project to the user
+    def list(self, kind: str | None = None) -> list[dict]:
+        """The projects the user knows, newest first; `kind` ("chat" or "orchestrator") keeps one kind, None keeps both."""
+        rows = [r for r in self.db.q("SELECT * FROM projects ORDER BY last_opened DESC") if not self.is_scratch(r["path"]) and (kind is None or r["kind"] == kind)]   # the scratch project is not a project to the user
         for r in rows:
             r["exists"] = Path(r["path"]).is_dir()
         return rows

@@ -15,4 +15,7 @@ Panels that live in the tabs of the right pane, next to Files, Changes, Terminal
   Both endpoints answer only to the app itself (`backend/app/api/guards.py`), because they make this computer fetch an address.
 * **Safety.** Only `http(s)` addresses. The page runs in a sandboxed `<iframe>` (no access to Zeus-Agent), and Zeus-Agent's own address is refused (a page of the same origin would not be sandboxed).
   The desktop app's content-security policy allows frames in `src-tauri/tauri.conf.json` (`frame-src http: https:`).
+* **Automatic opening.** An HTML page the agent writes (`create_file` / `edit_file` of `.html`, `.htm`, `.xhtml`, `.svg`) and a web service a command starts (output such as `Local: http://localhost:5173/`,
+  `Running on http://127.0.0.1:5000`, `Serving HTTP on 0.0.0.0 port 8000`) open here by themselves; the **Auto** button in the tool turns it off. Project files are served by
+  `GET /api/sessions/{id}/serve/{path}` (`backend/app/api/routes/files.py`) with a sandbox header. In the file tree, HTML files have an open-in-browser button at the right of the row and in the right-click menu.
 * **State** is in `browser/browserStore.ts` (history, back/forward, reload). `browser/url.ts` has the pure helpers (tested in `src/__tests__/browser.test.ts`).

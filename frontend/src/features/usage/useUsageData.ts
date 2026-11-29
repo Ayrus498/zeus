@@ -7,7 +7,7 @@ export const POLL_MS = 2000;
 /** The data of the Token usage window: the list of conversations and the chosen one's calls, refreshed every couple of seconds while `live`.
  *  It cannot hang the window: one request at a time (the next poll is scheduled after the last answer, never on a timer that piles up), nothing is polled while the window is hidden,
  *  and an answer of "unchanged" (the version the window already has) costs no re-render. */
-export function useUsageData(selected: number | null, live: boolean) {
+export function useUsageData(selected: number | null, live: boolean, enabled = true) {
   const [list, setList] = useState<UsageSessions | null>(null);
   const [detail, setDetail] = useState<UsageSessionData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -17,6 +17,7 @@ export function useUsageData(selected: number | null, live: boolean) {
   const kick = useRef<() => void>(() => undefined);
 
   useEffect(() => {
+    if (!enabled) return;                                                                 // an imported file is on screen: nothing to poll
     let stop = false, timer: ReturnType<typeof setTimeout> | undefined, running = false;
     if (versions.current.id !== selected) { versions.current = { list: versions.current.list, id: selected }; setDetail(null); }   // another conversation: its data is not ready yet
     const pull = async () => {
@@ -46,7 +47,7 @@ export function useUsageData(selected: number | null, live: boolean) {
     document.addEventListener("visibilitychange", visible);
     void loop();
     return () => { stop = true; if (timer) clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
-  }, [selected, live]);
+  }, [selected, live, enabled]);
 
   const refresh = useCallback(() => kick.current(), []);
   return { list, detail, error, updatedAt, loading, refresh };

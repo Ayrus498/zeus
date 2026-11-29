@@ -16,6 +16,7 @@ import { FileTree } from "../features/file-explorer/FileTree";
 import { ChangesPanel } from "../features/file-explorer/ChangesPanel";
 // The editor (Monaco) is large: it loads only when a file or diff is first opened.
 const FileViewer = lazy(() => import("../features/file-explorer/FileViewer").then((m) => ({ default: m.FileViewer })));
+const OrchestratorView = lazy(() => import("../features/orchestrator/OrchestratorView").then((m) => ({ default: m.OrchestratorView })));
 import { TerminalPanel } from "../features/terminal/TerminalPanel";
 import { TOOLS } from "../features/tools/registry";
 import { StatusBar } from "./StatusBar";
@@ -56,7 +57,8 @@ export function AppLayout() {
   return (
     <div className="flex h-full flex-col">
       {view === "welcome" && <WelcomeScreen />}
-      {view !== "welcome" && <div className="flex min-h-0 flex-1">
+      {view === "orchestrator" && <Suspense fallback={<div className="p-6 text-sm text-muted">Loading…</div>}><OrchestratorView /></Suspense>}
+      {view === "chat" && <div className="flex min-h-0 flex-1">
         <div className="shrink-0" style={{ width: left }}><ProjectsSidebar /></div>
         <Resizer side="left" label="Resize left pane" width={left} min={LEFT_MIN} max={leftMax} onChange={setLeftW} />
         <main className="flex min-w-0 flex-1 flex-col">

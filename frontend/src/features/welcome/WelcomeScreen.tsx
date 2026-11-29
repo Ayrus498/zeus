@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FolderOpen, FolderPlus, MessageSquare, RotateCcw, Zap } from "lucide-react";
+import { FolderOpen, FolderPlus, MessageSquare, RotateCcw, Workflow, Zap } from "lucide-react";
 import { useApp } from "../../stores/app";
 import { api } from "../../services/api";
 import { NewProjectDialog } from "../projects/ProjectsSidebar";
@@ -14,7 +14,7 @@ const when = (t: number) => new Date(t * 1000).toLocaleString([], { dateStyle: "
 /** Shown when Zeus-Agent opens, like the start page of a code editor. With history, the first tile picks up where you left off (the conversation that was open when
  *  Zeus-Agent was closed); otherwise it starts a new chat. A conversation with no folder is a "chat", one inside a folder is a "session". */
 export function WelcomeScreen() {
-  const { projects, projectsReady, settings, backendUp, selectProject, setChatSetup, addProjectFromPicker, openConversation } = useApp();
+  const { projects, projectsReady, settings, backendUp, selectProject, setChatSetup, addProjectFromPicker, openConversation, setView } = useApp();
   const [creating, setCreating] = useState(false);
   const [history, setHistory] = useState<{ saved: SavedState | null; recent: Session[] } | null>(null);
   useEffect(() => {                                                       // what was open last time, and what the history holds
@@ -40,7 +40,7 @@ export function WelcomeScreen() {
         <p className="text-base text-muted">Local AI coding agent</p>
       </div>
 
-      <div className="grid w-[min(472px,92vw)] grid-cols-3 gap-4">
+      <div className="grid w-[min(620px,92vw)] grid-cols-4 gap-4">
         {resume ? (
           <button className={primary} onClick={() => void openConversation(resume.session)} disabled={!backendUp} data-testid="welcome-resume"
             title={`Continue where you left off: ${displayTitle(resume.session.title, rNoun)}${resume.folder ? ` (in ${resume.folder.name})` : ""}`}>
@@ -58,9 +58,12 @@ export function WelcomeScreen() {
         <button className={tile} onClick={() => setCreating(true)} disabled={!backendUp} data-testid="welcome-new-project">
           <FolderPlus size={38} strokeWidth={1.6} className="text-accent" /><span className={label}>New project</span>
         </button>
+        <button className={tile} onClick={() => setView("orchestrator")} disabled={!backendUp} data-testid="welcome-orchestrator" title="Run a full development process: requirements, design, code, tests, with your approval at each step">
+          <Workflow size={38} strokeWidth={1.6} className="text-accent" /><span className={label}>Orchestrator</span>
+        </button>
       </div>
 
-      <div className="flex max-h-72 w-[min(472px,92vw)] flex-col rounded-xl border border-border bg-surface p-4 shadow-lg">
+      <div className="flex max-h-72 w-[min(620px,92vw)] flex-col rounded-xl border border-border bg-surface p-4 shadow-lg">
         <div className="mx-3 mb-1 flex items-center justify-between text-[11px] font-medium uppercase tracking-wide text-muted">
           <span>Recent</span>
           {resume && <button className="cursor-pointer normal-case tracking-normal text-accent hover:underline" onClick={newChat} disabled={!backendUp} data-testid="welcome-start-new">Start a new chat</button>}

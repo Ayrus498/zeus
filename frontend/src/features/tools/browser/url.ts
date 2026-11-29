@@ -49,3 +49,36 @@ export function splitUrls(text: string): Piece[] {
   if (last < text.length) out.push({ text: text.slice(last) });
   return out.length ? out : [{ text }];
 }
+
+/** Pages the Browser tool can show straight from a project's files. */
+export const isBrowsable = (path: string): boolean => /\.(?:html?|xhtml|svg)$/i.test(path);
+
+/** The address, on the local backend, that serves a conversation's project file (relative path) to the Browser tool. */
+export const servedUrl = (api: string, sessionId: number, path: string): string =>
+  `${api}/api/sessions/${sessionId}/serve/${path.replace(/^\.?\//, "").split("/").map(encodeURIComponent).join("/")}`;
+
+/** A path as the project knows it: absolute paths inside the project become relative; null when it is somewhere else. */
+export function projectRelative(path: string, root: string | undefined): string | null {
+  if (!path.startsWith("/")) return path.replace(/^\.\//, "") || null;
+  const r = (root ?? "").replace(/\/+$/, "");
+  return r && path.startsWith(r + "/") ? path.slice(r.length + 1) : null;
+}
+
+const LISTENING = /\b(?:local|running|listening|started|ready|available|server)\b/i;
+const SERVICE_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})(?:\/[^\s"'<>)\]]*)?/i;
+const SERVING_HTTP = /Serving HTTP on \S+ port (\d{2,5})/i;                                       // python -m http.server
+
+/** The address of a web service a command says it started (a dev server, `python -m http.server`, Flask...), or null. 0.0.0.0 and :: become localhost, and the
+ *  addresses in `skip` (Zeus-Agent's own backend and page) are never returned. Only lines that talk about listening or running count: a URL in some log is not a service. */
+export function serviceUrl(output: string, skip: string[] = []): string | null {
+  for (const line of output.split("\n")) {
+    const m = SERVICE_URL.exec(line);
+    let url: string | null = null;
+    if (m && LISTENING.test(line)) url = m[0].replace(/^(https?:\/\/)(?:0\.0\.0\.0|\[::1?\])/i, "$1localhost");
+    else { const h = SERVING_HTTP.exec(line); if (h) url = `http://localhost:${h[1]}/`; }
+    if (!url) continue;
+    const origin = (() => { try { return new URL(url).origin; } catch { return ""; } })();
+    if (origin && !skip.includes(origin)) return url;
+  }
+  return null;
+}

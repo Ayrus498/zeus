@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
-import { Activity, Pause, Play, RefreshCw, TriangleAlert, Zap } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Activity, Copy, Download, FileUp, Pause, Play, RefreshCw, TriangleAlert, X, Zap } from "lucide-react";
 import { Select } from "../../components/ui/select";
 import { cn } from "../../lib/utils";
 import { Chart, Legend, type Series } from "./charts";
 import { cumulativeTokens, fmtAxis, fmtClock, fmtMs, fmtSpeed, fmtTok, lastN, sessionLabel, timeBreakdown } from "./format";
 import { USAGE_CHANNEL } from "./openUsageWindow";
 import { useUsageData } from "./useUsageData";
+import { downloadText, MAX_BYTES, parseUsageFile, toDetail, toList, type UsageFile } from "./usageFile";
+import { api } from "../../services/api";
 import type { UsageSessionData, UsageSessionRow, UsageSessions } from "../../services/types";
 
 const SHOWN = 200;                                        // calls drawn in the charts
@@ -134,8 +136,38 @@ export function UsageWindow() {
   const param = Number(new URLSearchParams(window.location.search).get("session")) || undefined;
   const [selected, setSelected] = useState<number | "all" | undefined>(param);
   const [live, setLive] = useState(true);
-  const { list, detail, error, updatedAt, loading, refresh } = useUsageData(selected === "all" || selected === undefined ? null : selected, live);
+  const [imported, setImported] = useState<{ name: string; file: UsageFile } | null>(null);      // a file opened with Import: shown instead of the live data
+  const [note, setNote] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const live_ = useUsageData(selected === "all" || selected === undefined ? null : selected, live, !imported);
+  const importedList = useMemo(() => (imported ? toList(imported.file) : null), [imported]);
+  const importedDetail = useMemo(() => (imported && typeof selected === "number" ? toDetail(imported.file, selected) : null), [imported, selected]);
+  const list = imported ? importedList : live_.list;
+  const detail = imported ? importedDetail : live_.detail;
+  const { error, updatedAt, loading, refresh } = imported ? { error: null, updatedAt: null, loading: false, refresh: () => undefined } : live_;
   useEffect(() => { document.title = "Zeus-Agent · Token usage"; }, []);
+  const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  const exportData = async (copy: boolean) => {                                             // the conversation on screen, or all of them
+    const sid = typeof selected === "number" ? selected : undefined;
+    try {
+      const text = imported                                                                  // an imported file is saved again as it is (the conversation on screen, or all)
+        ? JSON.stringify({ ...imported.file, scope: sid ? "session" : imported.file.scope, sessions: sid ? imported.file.sessions.filter((x) => x.id === sid) : imported.file.sessions })
+        : await api.usageExportText(sid);
+      if (copy) { await navigator.clipboard.writeText(text); setNote({ tone: "ok", text: "The usage data (JSON) is on the clipboard." }); }
+      else { const name = `zeus-usage-${sid ? `session-${sid}` : "all"}-${stamp()}.json`; downloadText(name, text); setNote({ tone: "ok", text: `Saved ${name} (${(text.length / 1024).toFixed(0)} KB) to your downloads.` }); }
+    } catch (e) { setNote({ tone: "error", text: `Could not export: ${e instanceof Error ? e.message : String(e)}` }); }
+  };
+  const importFile = async (f: File | undefined | null) => {
+    if (!f) return;
+    if (f.size > MAX_BYTES) { setNote({ tone: "error", text: `${f.name} is larger than ${MAX_BYTES / 1024 / 1024} MB.` }); return; }
+    const r = parseUsageFile(await f.text());
+    if (!r.ok) { setNote({ tone: "error", text: `Could not import ${f.name}: ${r.error}` }); return; }
+    setImported({ name: f.name, file: r.file });
+    setSelected(r.file.scope === "session" && r.file.sessions.length === 1 ? r.file.sessions[0].id : "all");
+    setNote(null);
+  };
+  const backToLive = () => { setImported(null); setSelected(undefined); setNote(null); };
   useEffect(() => {                                                                       // the main window asks for another conversation
     if (typeof BroadcastChannel === "undefined") return;
     const ch = new BroadcastChannel(USAGE_CHANNEL);
@@ -158,15 +190,34 @@ export function UsageWindow() {
             {options.map((o) => <option key={o.id} value={String(o.id)}>{sessionLabel(o)}</option>)}
           </Select>
         </div>
-        <div className="ml-auto flex items-center gap-2 text-[11px] text-muted" role="status" data-testid="usage-live" data-live={live ? "on" : "off"}>
+        <div className="flex items-center gap-1" data-testid="usage-file-actions">
+          <button type="button" onClick={() => void exportData(false)} data-testid="usage-export" title={typeof selected === "number" ? "Save this conversation's usage data as a JSON file" : "Save the usage data of all conversations as a JSON file"}
+            className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border px-2 text-xs hover:bg-surface-2"><Download size={13} />Export</button>
+          <button type="button" onClick={() => void exportData(true)} data-testid="usage-copy" aria-label="Copy the usage data as JSON" title="Copy the usage data (JSON) to the clipboard"
+            className="grid h-7 w-7 cursor-pointer place-items-center rounded-md border border-border hover:bg-surface-2"><Copy size={13} /></button>
+          <button type="button" onClick={() => picker.current?.click()} data-testid="usage-import" title="Open an exported usage file (or drop it on this window)"
+            className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border px-2 text-xs hover:bg-surface-2"><FileUp size={13} />Import</button>
+          <input ref={picker} type="file" accept=".json,application/json" className="hidden" data-testid="usage-import-input" onChange={(e) => { void importFile(e.target.files?.[0]); e.target.value = ""; }} />
+        </div>
+        <div className="ml-auto flex items-center gap-2 text-[11px] text-muted" role="status" data-testid="usage-live" data-live={imported ? "file" : live ? "on" : "off"}>
           <Activity size={12} className={cn(live && !error ? "text-ok" : "text-muted")} />
-          {error ? "backend not reachable" : live ? "Live" : "Paused"}{updatedAt && !error ? ` · updated ${fmtClock(updatedAt / 1000)}` : ""}
+          {imported ? "Imported file" : error ? "backend not reachable" : live ? "Live" : "Paused"}{updatedAt && !error ? ` · updated ${fmtClock(updatedAt / 1000)}` : ""}
           <button type="button" className="grid h-7 w-7 cursor-pointer place-items-center rounded-md hover:bg-surface-2 hover:text-foreground" aria-label={live ? "Pause live updates" : "Resume live updates"} title={live ? "Pause live updates" : "Resume live updates"} onClick={() => setLive(!live)}>{live ? <Pause size={13} /> : <Play size={13} />}</button>
           <button type="button" className="grid h-7 w-7 cursor-pointer place-items-center rounded-md hover:bg-surface-2 hover:text-foreground" aria-label="Refresh now" title="Refresh now" onClick={refresh}><RefreshCw size={13} /></button>
         </div>
       </header>
+      {imported && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-accent/40 bg-accent/10 px-4 py-1.5 text-xs" role="status" data-testid="usage-imported-banner">
+          <FileUp size={13} className="text-accent" /><span>Showing <b className="font-medium">{imported.name}</b> · {imported.file.sessions.length} conversation{imported.file.sessions.length === 1 ? "" : "s"}
+            {imported.file.exported ? ` · exported ${new Date(imported.file.exported * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : ""}{imported.file.app_version ? ` · Zeus-Agent ${imported.file.app_version}` : ""}. Not live.</span>
+          <button type="button" onClick={backToLive} data-testid="usage-back-live" className="ml-auto flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 hover:bg-surface-2"><X size={12} />Back to live data</button>
+        </div>)}
+      {note && <div className={cn("flex items-center gap-2 px-4 py-1.5 text-xs", note.tone === "error" ? "bg-danger/15 text-danger" : "bg-ok/10 text-ok")} role={note.tone === "error" ? "alert" : "status"} data-testid="usage-note">{note.text}
+        <button type="button" aria-label="Dismiss" className="ml-auto cursor-pointer" onClick={() => setNote(null)}><X size={12} /></button></div>}
       {error && <div className="flex items-center gap-2 bg-danger/15 px-4 py-1.5 text-xs text-danger" role="alert"><TriangleAlert size={13} />Cannot reach the Zeus-Agent backend ({error}). Retrying…</div>}
-      <main className="min-h-0 flex-1 overflow-auto p-4">
+      <main className={cn("min-h-0 flex-1 overflow-auto p-4", dragging && "ring-2 ring-inset ring-accent")} data-testid="usage-main"
+        onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } }} onDragLeave={() => setDragging(false)}
+        onDrop={(e) => { e.preventDefault(); setDragging(false); void importFile(e.dataTransfer.files[0]); }}>
         {loading && !list && <div className="p-8 text-center text-xs text-muted">Loading…</div>}
         {list && selected === "all" && <AllConversations list={list} onPick={setSelected} />}
         {selected !== undefined && selected !== "all" && (detail ? <SessionView d={detail} /> : !loading && !error && <div className="p-8 text-center text-xs text-muted">Loading the conversation…</div>)}

@@ -133,6 +133,38 @@ export interface ResetItem { id: string; label: string; detail: string; default:
 export interface ResetPlan { confirm: string; items: ResetItem[]; keeps: string[] }
 export interface ResetReport { items: { id: string; ok: boolean; files: number; bytes: number; errors: string[] }[]; removed_bytes: number; reload: boolean }
 
+/** The Orchestrator pipeline of a project (GET /api/orchestrator/{id}); see backend/app/orchestrator. */
+export type OrchStatus = "pending" | "running" | "review" | "approved" | "stale" | "failed";
+export interface OrchStage { n: number; key: string; name: string; agent: string; role: string; doc: string; exists: boolean; chars: number; model: string | null;
+  blocked: string | null; status: OrchStatus; attempts: number; reason: string; change: string; updated: number }
+export interface OrchView { project: { id: number; name: string; path: string }; pipeline: OrchPipeline; pipelines: OrchPipeline[]; request: string; session_id: number | null; running: boolean; models: Record<string, string>;
+  roles: string[]; default_coder: string; default_coder_installed: boolean; auto_proceed: boolean; current_run: string | null; test_command: string; detected_test_command: string | null; stages: OrchStage[]; changes: { at: number; text: string; from_stage: number }[]; changelog: boolean }
+export interface OrchRunSummary { id: string; label: string; started: number; ended: number; events: number }
+export interface OrchEvent { t: number; run: string; kind: string; stage?: number; agent?: string; model?: string; tool?: string; args?: string; ok?: boolean; result?: string; ms?: number;
+  status?: string; reason?: string; round?: number; repair_round?: number; tests?: string[]; failing?: string[]; command?: string; label?: string; text?: string; attempt?: number }
+export interface OrchReportStage { n: number; name: string; outcome: string; attempts: number; seconds: number; tool_calls: number; tool_failures: number; repair_rounds: number;
+  failing_tests: string[]; test_runs: number; models: string[] }
+export interface OrchReport { run: string; label: string; started: number; seconds: number; stages: OrchReportStage[];
+  totals: { tool_calls: number; repair_rounds: number; failing_tests: number; stage_seconds: number }; markdown?: string }
+export interface OrchRunDetail { run: string; label: string; events: OrchEvent[]; timeline: { t: number; stage: number; status: string }[]; report: OrchReport }
+export interface OrchDocFile { name: string; kind: "stage" | "changelog" | "report" | "other"; stage: number | null; stage_name: string | null; size: number; modified: number }
+/** The Orchestrator's workspace folder, its projects, and the normal projects below the workspace that could be added (GET /api/orchestrator/workspace). */
+export interface OrchPipeline { id: string; name: string; created?: number }
+export type OrchProjectRow = Project & { workspace: string | null; pipelines: OrchPipeline[] };
+export interface OrchListing { workspace: string | null; workspaces: string[]; projects: OrchProjectRow[]; candidates: (Project & { workspace: string })[] }
+/** The studio: every pipeline of every Orchestrator project (GET /api/orchestrator/studio). */
+export interface OrchStudioStage { n: number; name: string; agent: string; status: OrchStatus; reason: string; attempts: number; seconds: number; tool_calls: number; repair_rounds: number; failing_tests: number }
+export interface OrchStudioCard {
+  project: { id: number; name: string; path: string }; workspace: string | null; pipeline: { id: string; name: string }; request: string; auto_proceed: boolean; current_run: string | null;
+  stages: OrchStudioStage[]; approved: number; total: number; review: number[]; failed: number[]; updated: number; repair_rounds: number; tool_calls: number;
+  running: { stage: number; agent: string; model: string; since: number | null; tool: string | null; args: string | null; last_t: number | null } | null;
+}
+export interface OrchStudio { workspaces: string[]; pipelines: OrchStudioCard[]; totals: { pipelines: number; running: number; waiting: number; failed: number; done: number; approved_stages: number } }
+export interface OrchActivity { t: number; project_id: number; project: string; pipeline_id: string; pipeline: string; run: string; kind: string; stage: number | null; agent: string | null; model: string | null;
+  tool: string | null; path: string | null; ok: boolean | null; text: string }
+export interface OrchPending { projects: Record<string, { review: number[]; running: boolean }> }
+export interface OrchDocument { doc: string; exists: boolean; text: string; template: string }
+
 /** Where a conversation works (GET /api/sessions/{id}/workspace): its folder, or (no folder) the folder of its own where its files are saved. */
 export interface SessionWorkspace { folder: boolean; name: string | null; path: string; exists: boolean; project_id: number | null }
 

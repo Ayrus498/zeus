@@ -268,8 +268,14 @@ docs/         ARCHITECTURE.md, STRUCTURE.md (the map and the layering rules), CO
 
 ## Roadmap
 
-Phase 2 (not started): multi-agent orchestration on top of the existing `AgentEngine`/`AgentSpec`. The data model and
-event stream already carry an `agent` id. Memory, RAG and dashboards are out of scope for Phase 1.
+**Orchestrator** (the card beside New chat, Open folder and New project on the start page): a project-scoped development pipeline, not a chat. The **Studio** page shows every pipeline of every workspace folder at once (progress, the agent working now, approvals waiting, failures, the flow of each pipeline, an activity log and a creation log of the files the agents made); a project can have several pipelines side by side and there can be several workspace folders. Its projects are kept apart from the normal ones: you choose a workspace folder, make or open projects inside it, and a normal project that lies below the workspace can be moved into the Orchestrator (and back). Seven stages, each one an
+agent run that writes one document in `<project>/docs/`: requirements (`01-srs.md`), system design (`02-system-spec.md`), architecture (`03-hld.md`), detailed design
+(`04-lld.md`), implementation (code in `src/`, `05-coding-notes.md`), testing (`06-test-plan.md`, tests in `tests/`) and verification (`07-test-results.md`, written from the
+project's real test runner). You approve or edit each document before the next stage can start (approving starts the next stage; tick **Auto proceed** to approve and continue automatically, stopping at a failure); progress and approvals are in `<project>/.zeus/orchestrator/state.json` and every
+run adds a line to `runs.log` there. A stage stops, with the reason shown, on a denied permission, the step cap, a loop or an error, and after three failures in a row until you reset it.
+A change request is recorded in `docs/CHANGELOG.md` and marks the stages it touches as needing to be redone and approved again. Code: `backend/app/orchestrator/`,
+`api/routes/orchestrator.py`, `frontend/src/features/orchestrator/`. This is the product feature; `docs/agentic/` describes how Zeus itself is built.
+Memory, RAG and dashboards remain out of scope.
 
 ## License
 

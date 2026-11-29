@@ -1,4 +1,4 @@
-import type { ChangeEntry, Execution, ModelInfo, ModelMeta, OllamaStatus, Project, Session, TreeNode, Mode, Policy, Metrics, Catalog, DownloadRow, Overview, AutoPlan, AutoPreview, MissionRow, ConvertFormats, ConvertResult, Kit, KitItem, LibraryInfo, LibraryList, LibrarySearch, AboutInfo, ResetPlan, ResetReport, MemoryInfo, ContextInfo, CompactResult, ArenaOverview, ArenaFamily, ArenaHardware, ArenaFit, SavedState, ModelLoadResult, ModelLoadState, MemoryModel, SessionWorkspace, WebProbe, UsageSessions, UsageSessionData, Unchanged } from "./types";
+import type { ChangeEntry, Execution, ModelInfo, ModelMeta, OllamaStatus, Project, Session, TreeNode, Mode, Policy, Metrics, Catalog, DownloadRow, Overview, AutoPlan, AutoPreview, MissionRow, ConvertFormats, ConvertResult, Kit, KitItem, LibraryInfo, LibraryList, LibrarySearch, AboutInfo, ResetPlan, ResetReport, MemoryInfo, ContextInfo, CompactResult, ArenaOverview, ArenaFamily, ArenaHardware, ArenaFit, SavedState, ModelLoadResult, ModelLoadState, MemoryModel, OrchActivity, OrchDocFile, OrchListing, OrchDocument, OrchPending, OrchPipeline, OrchRunDetail, OrchRunSummary, OrchStudio, OrchView, SessionWorkspace, WebProbe, UsageSessions, UsageSessionData, Unchanged } from "./types";
 
 export const API = (import.meta.env.VITE_ZEUS_API as string | undefined) ?? "http://127.0.0.1:8765";
 export const WS = API.replace(/^http/, "ws");
@@ -24,6 +24,26 @@ async function convertFile(file: File): Promise<ConvertResult> {
     throw new Error(msg);
   }
   return r.json();
+}
+
+/** The calls that work on one pipeline of a project (`main` is the first one every project has). */
+export function orchApi(pl: string) {
+  const pq = (o: Record<string, string | number | undefined> = {}) => q({ ...o, pipeline: pl === "main" ? undefined : pl });
+  return {
+    files: (pid: number) => req<{ files: OrchDocFile[] }>(`/api/orchestrator/${pid}/files` + pq()),
+    file: (pid: number, name: string) => req<{ name: string; text: string }>(`/api/orchestrator/${pid}/file` + pq({ name })),
+    view: (pid: number) => req<OrchView>(`/api/orchestrator/${pid}` + pq()),
+    setup: (pid: number, b: { request?: string; models?: Record<string, string>; test_command?: string; auto_proceed?: boolean }) => req<OrchView>(`/api/orchestrator/${pid}/setup` + pq(), "PUT", b),
+    doc: (pid: number, n: number) => req<OrchDocument>(`/api/orchestrator/${pid}/docs/${n}` + pq()),
+    saveDoc: (pid: number, n: number, text: string) => req<OrchView>(`/api/orchestrator/${pid}/docs/${n}` + pq(), "PUT", { text }),
+    run: (pid: number, n: number, feedback = "") => req<{ session_id: number; stage: number }>(`/api/orchestrator/${pid}/stages/${n}/run` + pq(), "POST", { feedback }),
+    approve: (pid: number, n: number) => req<OrchView>(`/api/orchestrator/${pid}/stages/${n}/approve` + pq(), "POST", {}),
+    reset: (pid: number, n: number) => req<OrchView>(`/api/orchestrator/${pid}/stages/${n}/reset` + pq(), "POST", {}),
+    change: (pid: number, text: string, from_stage?: number) => req<OrchView>(`/api/orchestrator/${pid}/change` + pq(), "POST", { text, from_stage }),
+    runs: (pid: number) => req<{ current: string | null; runs: OrchRunSummary[] }>(`/api/orchestrator/${pid}/runs` + pq()),
+    runDetail: (pid: number, rid: string) => req<OrchRunDetail>(`/api/orchestrator/${pid}/runs/${rid}` + pq()),
+    exportReport: (pid: number, rid: string) => req<{ ok: boolean; path: string }>(`/api/orchestrator/${pid}/runs/${rid}/report/export` + pq(), "POST", {}),
+  };
 }
 
 export interface Settings { home: string; ollama_url: string; default_model: string | null; default_num_ctx: number }
@@ -62,9 +82,30 @@ export const api = {
   loadModel: (b: { model: string; num_ctx?: number }) => req<ModelLoadResult>("/api/models/load", "POST", b),
   loadState: () => req<ModelLoadState>("/api/models/load-state"),
   usageSessions: (since?: string) => req<UsageSessions | Unchanged>("/api/usage/sessions" + q({ since })),
+  usageExportText: async (session?: number): Promise<string> => {                      // the export as text (the file the Import button reads)
+    const r = await fetch(API + "/api/usage/export" + q({ session }));
+    if (!r.ok) throw new Error(r.status === 404 ? "That conversation no longer exists." : r.statusText);
+    return r.text();
+  },
   usageSession: (id: number, since?: string) => req<UsageSessionData | Unchanged>(`/api/usage/sessions/${id}` + q({ since })),
   browserProbe: (url: string) => req<WebProbe>("/api/browser/probe" + q({ url })),
   browserOpenExternal: (url: string) => req<{ ok: boolean }>("/api/browser/open-external", "POST", { url }),
+  orchWorkspace: () => req<OrchListing>("/api/orchestrator/workspace"),
+  orchAddWorkspace: (path: string) => req<OrchListing>("/api/orchestrator/workspace", "PUT", { path }),
+  orchRemoveWorkspace: (path: string) => req<OrchListing>("/api/orchestrator/workspace" + q({ path }), "DELETE"),
+  orchAddProject: (b: { name?: string; path?: string; workspace?: string }) => req<OrchListing & { project: Project }>("/api/orchestrator/projects", "POST", b),
+  orchAdopt: (pid: number) => req<OrchListing>(`/api/orchestrator/projects/${pid}/adopt`, "POST", {}),
+  orchRelease: (pid: number) => req<OrchListing>(`/api/orchestrator/projects/${pid}/release`, "POST", {}),
+  orchPending: () => req<OrchPending>("/api/orchestrator/pending"),
+  orchCreatePipeline: (pid: number, name: string) => req<{ pipeline: OrchPipeline; pipelines: OrchPipeline[] }>(`/api/orchestrator/${pid}/pipelines`, "POST", { name }),
+  orchDeletePipeline: (pid: number, plid: string) => req<{ pipelines: OrchPipeline[] }>(`/api/orchestrator/${pid}/pipelines/${plid}`, "DELETE"),
+  orchStudio: () => req<OrchStudio>("/api/orchestrator/studio"),
+  orchActivity: (o: { creations?: boolean; project?: number; pipeline?: string; limit?: number } = {}) =>
+    req<{ events: OrchActivity[] }>("/api/orchestrator/studio/activity" + q({ creations: o.creations ? "true" : undefined, project: o.project, pipeline: o.pipeline, limit: o.limit })),
+  osApps: (pid: number, path: string) => req<{ apps: { id: string; name: string }[] }>(`/api/projects/${pid}/os/apps` + q({ path })),
+  osAction: (pid: number, path: string, action: "open" | "reveal" | "app", app?: string) => req<{ ok: boolean }>(`/api/projects/${pid}/os`, "POST", { path, action, app }),
+  fsOp: (pid: number, op: "delete" | "rename" | "create_file" | "create_folder", path: string, to?: string) =>
+    req<{ ok: boolean; path: string; trashed?: boolean }>(`/api/projects/${pid}/fs`, "POST", { op, path, to }),
   sessionWorkspace: (sid: number) => req<SessionWorkspace>(`/api/sessions/${sid}/workspace`),
   moveSession: (sid: number, b: { project_id?: number | null; path?: string }) => req<{ project: Project; session: Session }>(`/api/sessions/${sid}/project`, "PUT", b),
   recentSessions: () => req<Session[]>("/api/sessions"),

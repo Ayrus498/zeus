@@ -11,7 +11,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
   last_opened REAL NOT NULL, permission_mode TEXT NOT NULL DEFAULT 'approval',
-  custom_permissions TEXT NOT NULL DEFAULT '{}');
+  custom_permissions TEXT NOT NULL DEFAULT '{}', kind TEXT NOT NULL DEFAULT 'chat');
 CREATE TABLE IF NOT EXISTS sessions(
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   title TEXT NOT NULL, model TEXT, num_ctx INTEGER, created REAL NOT NULL, updated REAL NOT NULL,
@@ -64,6 +64,8 @@ class Database:
     @staticmethod
     def _migrate(c) -> None:
         """Forward-only schema upgrades for databases created by older versions."""
+        if "kind" not in {r[1] for r in c.execute("PRAGMA table_info(projects)")}:
+            c.execute("ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'")   # 'chat' (normal project) or 'orchestrator' (a pipeline project)
         cols = {r[1] for r in c.execute("PRAGMA table_info(sessions)")}
         if "uid" not in cols:
             c.execute("ALTER TABLE sessions ADD COLUMN uid TEXT")
