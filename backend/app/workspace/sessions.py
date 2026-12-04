@@ -10,10 +10,10 @@ class SessionManager:
         self.db = db
         self.files = None   # optional ZeusFiles mirror, set by the app
 
-    def create(self, project_id: int, title: str = "New session", model: str | None = None, num_ctx: int | None = None, agent: str | None = None) -> dict:
+    def create(self, project_id: int, title: str = "New session", model: str | None = None, num_ctx: int | None = None, agent: str | None = None, scope: str = "chat") -> dict:
         t = now()
-        sid = self.db.x("INSERT INTO sessions(project_id,title,model,num_ctx,created,updated,uid,agent) VALUES(?,?,?,?,?,?,?,?)",
-                        (project_id, title, model, num_ctx, t, t, uuid.uuid4().hex, agent))
+        sid = self.db.x("INSERT INTO sessions(project_id,title,model,num_ctx,created,updated,uid,agent,scope) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (project_id, title, model, num_ctx, t, t, uuid.uuid4().hex, agent, scope if scope in ("chat", "orchestrator") else "chat"))
         self._changed(sid)
         return self.get(sid)
 
@@ -33,6 +33,11 @@ class SessionManager:
 
     def clear_summary(self, sid: int) -> None:
         self.db.x("UPDATE sessions SET summary=NULL, summary_msgs=0, summary_updated=NULL WHERE id=?", (sid,))
+
+    def transcript(self, sid: int, limit: int = 60) -> list[dict]:
+        """The last `limit` user, assistant and tool messages of a conversation, oldest first (what a skill or a summary is written from)."""
+        rows = self.db.q("SELECT role, content, tool_name FROM messages WHERE session_id=? AND role IN ('user','assistant','tool') ORDER BY id DESC LIMIT ?", (sid, limit))
+        return rows[::-1]
 
     def missions(self, sid: int) -> list[dict]:
         return self.db.q("SELECT * FROM missions WHERE session_id=? ORDER BY id", (sid,))

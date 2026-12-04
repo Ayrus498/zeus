@@ -1,3 +1,10 @@
+---
+title: "Baseline (measured 2026-11-28, version 0.2.1, Python 3.12, Linux x86_64)"
+aliases: ["BASELINE"]
+tags: [zeus, zeus/history]
+updated: 2026-12-04
+---
+
 # Baseline (measured 2026-11-28, version 0.2.1, Python 3.12, Linux x86_64)
 
 Taken from a clean venv built offline from `build/wheelhouse` with `backend/requirements.txt`. Warm disk cache, three runs each, `/usr/bin/time`.

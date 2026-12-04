@@ -21,14 +21,14 @@ ALLOWED = {
     "modelconnectors": {"core"},
     "toolchain": {"core", "memory"},
     "workspace": {"core", "toolchain"},
-    "agents": {"core", "memory", "modelconnectors", "system", "toolchain"},                  # Auto mode picks models that fit the hardware
+    "agents": {"core", "memory", "modelconnectors", "system", "toolchain", "workspace"},                  # Auto mode picks models that fit the hardware
     "mcp": {"core", "toolchain"},
-    "orchestrator": {"agents", "core", "toolchain"},                                          # the staged development pipeline: runs the agent engine, never the other way round
+    "orchestrator": {"agents", "core", "toolchain", "workspace"},                              # the staged development pipeline: runs the agent engine (never the other way round) and picks skills for each phase
     "api": {"agents", "core", "documents", "maintenance", "memory", "modelconnectors", "modelhub", "orchestrator", "system", "toolchain", "workspace"},
     "cli": {"core"},
     "(root)": {"api"},                                       # app/__main__.py starts the server
 }
-TEST_FOLDERS_WITHOUT_A_PACKAGE = {"fixtures", "packaging"}   # packaging: the install/removal scripts and the version tooling, which are not part of `app`
+TEST_FOLDERS_WITHOUT_A_PACKAGE = {"fixtures", "packaging", "bench"}   # packaging: the install/removal scripts and the version tooling; bench: the benchmark in scripts/bench/ (not part of `app`)
 
 
 def modules():
@@ -119,7 +119,8 @@ def test_the_connector_contract_imports_nothing_of_the_app():
 
 def test_every_router_is_mounted_and_has_the_standard_shape():
     from app.api import main
-    on_disk = sorted(p.stem for p in (APP / "api/routes").glob("*.py") if p.stem != "__init__")
+    routes = APP / "api/routes"
+    on_disk = sorted([p.stem for p in routes.glob("*.py") if p.stem != "__init__"] + [p.name for p in routes.iterdir() if p.is_dir() and (p / "__init__.py").exists()])      # (a router may be one file or a package)
     mounted = sorted(m.__name__.rsplit(".", 1)[1] for m in main.ROUTERS)
     assert on_disk == mounted, f"routers on disk and mounted differ: {sorted(set(on_disk) ^ set(mounted))}"
     for m in main.ROUTERS:

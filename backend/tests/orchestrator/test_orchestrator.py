@@ -13,7 +13,8 @@ from app.orchestrator.state import MAX_ATTEMPTS, Store, can_run
 
 from ..api.scripted_ollama import MODEL, api, project  # noqa: F401  (the scripted Ollama fixture)
 
-DOC = "# Title\n\n" + "A real document with enough words in it to count as written. " * 3
+DOC = ("# Title\n\n" + "A real document with enough words in it to count as written. " * 3
+       + "\n\n- FR-1: When the user asks, the system shall answer.\n  Acceptance: Given a running program, when asked, then it answers.\n- TC-1 | FR-1 | ask it | it answers\n")
 
 
 # ------------------------------------------------------------------ pure parts
@@ -27,8 +28,8 @@ def test_seven_stages_in_order_each_with_its_document():
 def test_a_stage_is_given_only_the_documents_it_needs():
     docs = {name: f"CONTENT OF {name}" for s in STAGES for name in s.reads}
     p = build_prompt(BY_N[4], "build a todo app", docs)
-    assert "CONTENT OF 03-hld.md" in p and "CONTENT OF 02-system-spec.md" in p
-    assert "01-srs.md" not in p and "05-coding-notes" not in p
+    assert "CONTENT OF 03-hld.md" in p and "CONTENT OF 02-system-spec.md" in p and "CONTENT OF 01-srs.md" in p       # (the requirements: the test case plan is designed from them)
+    assert "05-coding-notes" not in p
     assert "docs/04-lld.md" in p and "build a todo app" in p
 
 
@@ -39,11 +40,12 @@ def test_change_and_feedback_reach_the_prompt():
 
 def test_gates(tmp_path):
     st = Store(str(tmp_path)).fresh()
-    assert can_run(st, 1) is None and "Approve stage 1" in can_run(st, 2)
+    assert can_run(st, 1) is None and "Approve Requirements" in can_run(st, 2)
     st["stages"]["1"]["status"] = "approved"
     assert can_run(st, 2) is None
     st["stages"]["2"].update(status="failed", attempts=MAX_ATTEMPTS)
-    assert "failed 3 times" in can_run(st, 2)
+    assert "failed 3 times" in can_run(st, 2)                                                   # the automatic chain stops there...
+    assert can_run(st, 2, manual=True) is None                                                   # ...but you can always try again yourself
     st["stages"]["2"]["status"] = "running"
     assert "already running" in can_run(st, 2)
 
@@ -101,7 +103,11 @@ def orch(api, monkeypatch):
                 files.append(("tests/test_app.py", "from src.app import add\n\n\ndef test_add():\n    assert add(1, 1) == %s\n" % ("2" if behaviour["tests_pass"] else "3")))
             calls = []
             for f, c in files:
-                if (api.p / f).exists():                                                      # an update: edit the heading (create_file never overwrites)
+                if (api.p / f).exists() and f.startswith("src/") and behaviour.get("notes_only"):
+                    continue
+                if (api.p / f).exists() and f.startswith("src/"):                              # the code changes too (a change request that only rewrites the notes is not accepted)
+                    calls.append({"function": {"name": "create_file", "arguments": {"path": f, "content": c + "# " + (change.group(1) if change else "redo") + "\n", "overwrite": True, "reason": "update"}}})
+                elif (api.p / f).exists():                                                      # an update: edit the heading (create_file never overwrites)
                     calls.append({"function": {"name": "edit_file", "arguments": {"path": f, "old_str": "# Title", "new_str": "# Title CHANGE: " + (change.group(1) if change else "redo"), "reason": "update"}}})
                 else:
                     calls.append({"function": {"name": "create_file", "arguments": {"path": f, "content": c, "reason": "stage"}}})
@@ -161,12 +167,12 @@ def test_fresh_pipeline_view(orch):
     v = orch.get(f"/api/orchestrator/{orch.pid}").json()
     assert [s["status"] for s in v["stages"]] == ["pending"] * 7 and v["request"] == "A tiny adder library"
     assert v["models"] == {"coding": MODEL} and v["stages"][0]["model"] == MODEL and v["stages"][0]["blocked"] is None
-    assert "Approve stage 1" in v["stages"][1]["blocked"]
+    assert "Approve Requirements" in v["stages"][1]["blocked"]
     assert orch.put(f"/api/orchestrator/{orch.pid}/setup", json={"models": {"bogus": "m"}}).status_code == 400
 
 
 def test_a_stage_cannot_start_before_the_previous_one_is_approved(orch):
-    assert "Approve stage 1" in run(orch, 2, expect=409).json()["detail"]
+    assert "Approve Requirements" in run(orch, 2, expect=409).json()["detail"]
     orch.put(f"/api/orchestrator/{orch.pid}/setup", json={"request": ""})
     assert "Describe what to build" in run(orch, 1, expect=400).json()["detail"]
 
@@ -175,13 +181,13 @@ def test_stage_one_writes_its_document_and_waits_for_approval(orch):
     v = run(orch, 1)
     s1 = v["stages"][0]
     assert s1["status"] == "review", s1["reason"]
-    assert s1["exists"] and (orch.p / "docs" / "01-srs.md").read_text().startswith("# Title")
-    assert v["stages"][1]["blocked"] and "Approve stage 1" in v["stages"][1]["blocked"]
+    assert s1["exists"] and "# Title" in (orch.p / "docs" / "01-srs.md").read_text()
+    assert v["stages"][1]["blocked"] and "Approve Requirements" in v["stages"][1]["blocked"]
     assert orch.get(f"/api/orchestrator/{orch.pid}/docs/1").json()["exists"] is True
     assert approve(orch, 1)["stages"][0]["status"] == "approved"
     assert (orch.p / ".zeus" / "orchestrator" / "state.json").exists()
     log = (orch.p / ".zeus" / "orchestrator" / "runs.log").read_text()
-    assert "stage 1 Requirements: started" in log and "document ready for review" in log and "approved" in log      # a readable trail
+    assert "Requirements: started" in log and "document ready for review" in log and "approved" in log      # a readable trail
 
 
 def test_approving_something_not_in_review_is_refused(orch):
@@ -192,7 +198,7 @@ def test_editing_an_approved_document_needs_a_new_approval_and_makes_later_stage
     run(orch, 1); approve(orch, 1); run(orch, 2); approve(orch, 2)
     v = orch.put(f"/api/orchestrator/{orch.pid}/docs/1", json={"text": DOC + "\nmy own edit"}).json()
     assert v["stages"][0]["status"] == "review" and v["stages"][1]["status"] == "stale"
-    assert "Approve stage 1" in orch.post(f"/api/orchestrator/{orch.pid}/stages/2/run", json={}).json()["detail"]
+    assert "Approve Requirements" in orch.post(f"/api/orchestrator/{orch.pid}/stages/2/run", json={}).json()["detail"]
 
 
 def test_a_stage_that_writes_nothing_fails_with_the_reason_and_stops_after_repeated_failures(orch):
@@ -200,10 +206,11 @@ def test_a_stage_that_writes_nothing_fails_with_the_reason_and_stops_after_repea
     v = run(orch, 1)
     assert v["stages"][0]["status"] == "failed" and "without writing docs/01-srs.md" in v["stages"][0]["reason"]
     run(orch, 1); run(orch, 1)
-    assert "failed 3 times" in run(orch, 1, expect=409).json()["detail"]
-    orch.post(f"/api/orchestrator/{orch.pid}/stages/1/reset")                              # reset, and it can run again
+    v = run(orch, 1)                                                                          # a fourth try is allowed: the button is never dead
+    assert v["stages"][0]["status"] == "failed" and v["stages"][0]["blocked"] is None and v["stages"][0]["attempts"] == 4
     orch.behaviour["skip_doc"] = False
-    assert run(orch, 1)["stages"][0]["status"] == "review"
+    assert run(orch, 1)["stages"][0]["status"] == "review"                                     # and it works once the cause is fixed
+    assert run(orch, 1)["stages"][0]["attempts"] == 0
 
 
 def test_a_denied_permission_stops_the_stage_with_that_reason(orch):
@@ -219,21 +226,21 @@ def test_the_whole_pipeline_to_passing_tests(orch):
         approve(orch, n)
     assert (orch.p / "src" / "app.py").exists() and (orch.p / "tests" / "test_app.py").exists()
     v = run(orch, 7)
-    assert v["stages"][6]["status"] == "review"
+    assert v["stages"][6]["status"] == "review", v["stages"][6]["reason"]
     results = (orch.p / "docs" / "07-test-results.md").read_text()
     assert "Verdict: PASSED" in results and "pytest" in results                              # from the real runner
     approve(orch, 7)
     assert all(s["status"] == "approved" for s in orch.get(f"/api/orchestrator/{orch.pid}").json()["stages"])
 
 
-def test_verification_stops_for_a_human_after_two_repair_rounds(orch):
+def test_verification_stops_for_a_human_when_repairs_change_nothing(orch):
     orch.behaviour["tests_pass"] = False                                                       # and the debugger cannot fix it (it does nothing)
     for n in range(1, 7):
         run(orch, n); approve(orch, n)
     v = run(orch, 7)
     assert v["stages"][6]["status"] == "failed" and "after 2 repair round" in v["stages"][6]["reason"] and "human review" in v["stages"][6]["reason"]
     doc = (orch.p / "docs" / "07-test-results.md").read_text()
-    assert "Verdict: FAILED" in doc and "test_add" in doc and "Stopped after 2 repair rounds" in doc
+    assert "Verdict: FAILED" in doc and "test_add" in doc and "Stopped for human review: the same tests failed the same way after 2 repairs in a row" in doc
 
 
 def test_verification_without_a_test_runner_says_so(orch):
@@ -359,7 +366,7 @@ def test_settings_changed_while_a_stage_runs_are_not_lost(orch, monkeypatch):
 
 def test_pending_approvals_are_listed_per_project(orch):
     first = orch.get("/api/orchestrator/pending").json()["projects"]
-    assert first == {str(orch.pid): {"review": [], "running": False, "pipelines": {"main": {"review": [], "running": False}}}}      # its pipeline is set up, nothing waits
+    assert first == {str(orch.pid): {"review": [], "running": False, "permissions": 0, "pipelines": {"main": {"review": [], "running": False, "permissions": 0}}}}      # its pipeline is set up, nothing waits
     plain = project(orch, "plain")                                                             # a project that never used the Orchestrator is not listed
     assert str(plain["id"]) not in orch.get("/api/orchestrator/pending").json()["projects"]
     run(orch, 1)
@@ -424,7 +431,7 @@ def test_the_documents_that_exist_are_listed_and_readable(orch):
     assert [f["name"] for f in files] == sorted(by) and "image.png" not in by                         # Markdown only, sorted
     assert by["01-srs.md"]["kind"] == "stage" and by["01-srs.md"]["stage"] == 1 and by["01-srs.md"]["stage_name"] == "Requirements" and by["01-srs.md"]["size"] > 0
     assert by["CHANGELOG.md"]["kind"] == "changelog" and by["notes.md"]["kind"] == "other" and by["notes.md"]["stage"] is None
-    assert orch.get(f"/api/orchestrator/{orch.pid}/file", params={"name": "CHANGELOG.md"}).json()["text"].startswith("# Changelog")
+    assert orch.get(f"/api/orchestrator/{orch.pid}/file", params={"name": "CHANGELOG.md"}).json()["text"].split("---\n", 2)[-1].lstrip().startswith("# Changelog")
     for bad in ("../state.json", "a/b.md", "notes.txt", ".hidden.md"):
         assert orch.get(f"/api/orchestrator/{orch.pid}/file", params={"name": bad}).status_code == 400
     assert orch.get(f"/api/orchestrator/{orch.pid}/file", params={"name": "nope.md"}).status_code == 404

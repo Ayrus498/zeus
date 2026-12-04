@@ -26,6 +26,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 # user's consent, into this folder, which only the conversion subprocess puts on its import path. The backend itself never imports them.
 DOCS_DIR = Path(os.environ.get("ZEUS_DOCS_DIR", DATA_DIR / "docs-packages"))
 DOCS_REQUIREMENTS = BACKEND_DIR / "requirements-docs.txt"
+WHEELHOUSE = Path(os.environ.get("ZEUS_WHEELHOUSE", BACKEND_DIR.parent / "wheelhouse"))     # the installed package: /usr/lib/zeus/wheelhouse (every dependency as wheels)
 INSTALL_TIMEOUT_S = 900
 _install_lock = asyncio.Lock()
 
@@ -69,8 +70,15 @@ def _install_blocking() -> None:
     DOCS_DIR.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix="docs-packages.", dir=DOCS_DIR.parent))
     try:
-        p = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--target", str(stage),
-                            "-r", str(DOCS_REQUIREMENTS)], capture_output=True, timeout=INSTALL_TIMEOUT_S, stdin=subprocess.DEVNULL)
+        base = [sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--target", str(stage), "-r", str(DOCS_REQUIREMENTS)]
+        p = None
+        if WHEELHOUSE.is_dir():                                   # the package carries the wheels: no network needed
+            p = subprocess.run([*base, "--no-index", "--find-links", str(WHEELHOUSE)], capture_output=True, timeout=INSTALL_TIMEOUT_S, stdin=subprocess.DEVNULL)
+            if p.returncode != 0:
+                shutil.rmtree(stage, ignore_errors=True)
+                stage.mkdir()
+        if p is None or p.returncode != 0:                        # no bundled wheels (a developer checkout) or they did not fit: the network
+            p = subprocess.run(base, capture_output=True, timeout=INSTALL_TIMEOUT_S, stdin=subprocess.DEVNULL)
         if p.returncode != 0:
             tail = p.stderr.decode("utf-8", "replace").strip().splitlines()[-3:]
             raise ConvertError(502, "Could not download the document converter (is there a network connection?): " + " ".join(tail))

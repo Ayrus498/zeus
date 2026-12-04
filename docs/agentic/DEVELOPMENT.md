@@ -1,7 +1,14 @@
+---
+title: "Development"
+aliases: ["DEVELOPMENT"]
+tags: [zeus, zeus/process]
+updated: 2026-12-04
+---
+
 # Development
 
-Owners: **A3 to A6** (engineers by area), **A10** (docs and release). Read [ORCHESTRATION.md](ORCHESTRATION.md) for how work is assigned and
-[DESIGN.md](DESIGN.md) for what you are changing.
+Owners: **A3 to A6** (engineers by area), **A10** (docs and release). Read [Agent orchestration](ORCHESTRATION.md) for how work is assigned and
+[Design](DESIGN.md) for what you are changing.
 
 ## 1. Who changes what
 
@@ -24,7 +31,7 @@ An engineer asks the orchestrator, not the other engineer, when a change needs a
 | Rust | stable (1.99 was used) | `src-tauri`; Tauri system libraries for the window (see the README) |
 | Ollama | running, with at least one tool-capable model | `qwen3-coder` works best; small models need the fallbacks |
 | zenity | any | native folder picker |
-| Extras for checks | Xvfb, Chromium or Playwright | launcher and browser checks (see [TESTING.md](TESTING.md)) |
+| Extras for checks | Xvfb, Chromium or Playwright | launcher and browser checks (see [Testing](TESTING.md)) |
 
 Isolate your runs: set `ZEUS_HOME` and `ZEUS_DATA_DIR` to throw-away folders so nothing touches the owner's `~/.zeus` or database.
 
@@ -50,7 +57,7 @@ Isolate your runs: set `ZEUS_HOME` and `ZEUS_DATA_DIR` to throw-away folders so 
 * Keep names and messages in the product voice: the product is **Zeus-Agent**; the command is `zeus`; paths and variables keep the lower-case or `ZEUS_` forms.
 
 **Backend**
-* `api/main.py` only composes; each feature's routes are in `api/routes/<feature>.py` and its logic in the owning package (layering: [STRUCTURE.md](../STRUCTURE.md)). Mutating tools always call `PermissionManager.authorize` first.
+* `api/main.py` only composes; each feature's routes are in `api/routes/<feature>.py` and its logic in the owning package (layering: [Project structure](../STRUCTURE.md)). Mutating tools always call `PermissionManager.authorize` first.
 * Anything that touches paths goes through the workspace resolver. Anything that comes from a model, a file under `.zeus/` or the network is untrusted input.
 * Prompts are behaviour: change them only with a failing real-model case or a clear defect, and record the before and after.
 
@@ -72,7 +79,7 @@ Isolate your runs: set `ZEUS_HOME` and `ZEUS_DATA_DIR` to throw-away folders so 
 
 ## 5. Definition of done (every change)
 
-- [ ] The acceptance criteria of the requirement are met and traceable (see [REQUIREMENTS.md](REQUIREMENTS.md)).
+- [ ] The acceptance criteria of the requirement are met and traceable (see [Requirements](REQUIREMENTS.md)).
 - [ ] `tsc --noEmit`, `vite build`, the backend suite and `vitest` pass; `cargo test --lib` and `cargo build --release` pass for shell changes.
 - [ ] A new or changed test covers the behaviour.
 - [ ] Evidence for user-visible behaviour: a real-model run, a browser run or a pseudo-terminal run, as the change requires.
@@ -113,6 +120,8 @@ Owner: **A10**, with the owner's approval for every outward step.
 
 ## 9. Known gaps
 
+* `execute_code` runs scripts as your user (like `run_command`): it is gated by the run-command permission, not sandboxed.
+* The learning loop's thresholds (`learn_memory_every`, `learn_skill_calls`) are settings without a UI.
 * There is no continuous-integration workflow in the repository; the gates run locally.
 * Installing the package with `apt` on a clean machine and launching the native window against the installed package are not verified here.
 * Browser and pseudo-terminal checks are scripts, not part of the pytest run.

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import re
 import shlex
@@ -27,6 +28,7 @@ from .commands import reset as rs
 from .ui import banner as bn
 from .client import Api, ApiError, DEFAULT_PORT, start_backend, stop_backend
 from .ui.fmt import clip, fmt_bytes, fmt_ctx, fmt_num, parse_ctx, short_path
+from .commands import skills as skillview
 from .commands.models import catalog_options, group_of, installed_options, norm
 from .ui.cards import THEME, output_card, preview_text, user_card, clean_output
 from .ui.render import Renderer, permission_panel
@@ -49,8 +51,9 @@ COMMANDS: dict[str, tuple[tuple[str, ...], str]] = {
     "context": ((), "How full the context window is, what is summarised, what memory is in use"),
     "compact": ((), "Summarise the older messages now to free context window"),
     "summary": ((), "Show the rolling summary of this conversation (/summary reset forgets it)"),
-    "memory": (("mem",), "Project memory: notes every new conversation starts with (/memory add <note>)"),
+    "memory": (("mem",), "Memory: notes every new conversation starts with (/memory add <note>; /memory user and /memory notes for what follows you across projects)"),
     "remember": ((), "Save one note to project memory:  /remember Tests run with pytest -q"),
+    "skills": (("skill",), "List the skills Zeus-Agent can use; /skills try <request>, /skills new <what it is for> (a local model writes it), /skills learn, /skills auto on|off"),
     "reset": ((), "Return Zeus-Agent to a fresh installation (shows what is removed, asks you to type RESET)"),
     "best": (("benchmarks",), "Which model is best for coding, chat, vision or agents (Arena scores) and whether it runs on this computer"),
     "ollama-ctx": (("ollama-ctxt", "ctx"), "Set the context window size"),
@@ -141,6 +144,7 @@ class Cli:
         self.resumed: dict | None = None         # set when --continue picked up a conversation from state.json
         self.project: dict | None = None
         self.session: dict | None = None
+        self.used_skills: list[str] = []                                  # the skills the engine chose for the last request (shown by /skills)
         self.model: str | None = None
         self.ctx = 16384
         self.perm = "approval"
@@ -454,6 +458,21 @@ class Cli:
             return
         pid = self.project["id"]
         sub, _, rest = arg.strip().partition(" ")
+        if sub in ("user", "notes"):                                       # the memory that follows you across projects
+            what, _, text = rest.strip().partition(" ")
+            try:
+                if what == "add" and text.strip():
+                    await self.api.put(f"/api/memory/{sub}", {"note": text})
+                    self.c.print(Text.assemble(("  ✓ ", OK), "saved to ", (f"{sub} memory", "bold")))
+                elif what == "clear":
+                    if await self._confirm(f"Erase everything in the {sub} memory?"):
+                        await self.api.put(f"/api/memory/{sub}", {"text": ""})
+                        self.c.print(Text("  ✓ Cleared.", style=OK))
+                    return
+                self.c.print(skillview.memory_target_view((await self.api.get("/api/memory"))[sub]))
+            except Exception as e:  # noqa: BLE001
+                self.c.print(mem.error(str(e)))
+            return
         if sub == "add":
             return await self.cmd_remember(rest)
         if sub == "clear":
@@ -463,6 +482,67 @@ class Cli:
             return
         self.c.print(mem.memory_view(await self.api.get(f"/api/projects/{pid}/memory")))
         self.c.print(Text("  /memory add <note> · /memory clear · or edit the file directly", style=DIM))
+
+    async def cmd_skills(self, arg):
+        """/skills: what exists; one skill; which skills a request would get; a new skill written by a local model; turn the automatic choice on or off."""
+        pid = self.project["id"] if self.project and not (self.project.get("scratch")) else None
+        sub, _, rest = arg.strip().partition(" ")
+        rest = rest.strip()
+        try:
+            kit = await self.api.get("/api/kit", **({"project_id": pid} if pid else {}))
+            if sub == "try":
+                if not rest:
+                    return self.c.print(mem.error("Write the request after the command, for example /skills try write pytest tests for the parser"))
+                self.c.print(skillview.preview_view(await self.api.get("/api/skills/preview", prompt=rest, **({"project_id": pid} if pid else {}))))
+            elif sub == "auto":
+                if rest not in ("on", "off"):
+                    return self.c.print(mem.error("Use /skills auto on or /skills auto off"))
+                await self.api.put("/api/kit/settings", {"auto_skills": rest == "on"})
+                self.c.print(Text.assemble(("  ✓ ", OK), "skills are chosen automatically for each request: ", (rest, "bold")))
+            elif sub == "learning":
+                if rest not in ("on", "off"):
+                    return self.c.print(mem.error("Use /skills learning on or /skills learning off"))
+                await self.api.put("/api/kit/settings", {"learning": rest == "on"})
+                self.c.print(Text.assemble(("  ✓ ", OK), "learning from finished work (memory and skills, in the background): ", (rest, "bold")))
+            elif sub in ("new", "learn"):
+                await self._skill_create(rest, learn=sub == "learn", pid=pid, existing=kit["skills"])
+            elif sub == "delete":
+                s = skillview.find([x for x in kit["skills"] if x["scope"] != "builtin"], rest)
+                if not s:
+                    return self.c.print(mem.error(f"No skill of yours or of this project is called “{rest}”."))
+                if await self._confirm(f"Delete the skill “{s['name']}”?"):
+                    await self.api.req("DELETE", f"/api/skills/{s['scope']}/{s['slug']}" + (f"?project_id={pid}" if pid else ""))
+                    self.c.print(Text(f"  ✓ deleted {s['name']}", style=OK))
+            elif sub:
+                s = skillview.find(kit["skills"], arg)
+                self.c.print(skillview.skill_view(s) if s else mem.error(f"No skill called “{arg.strip()}”. /skills lists them."))
+            else:
+                self.c.print(skillview.skills_table(kit, self.used_skills))
+        except Exception as e:  # noqa: BLE001
+            self.c.print(mem.error(str(e)))
+
+    async def _skill_create(self, about: str, learn: bool, pid: int | None, existing: list[dict]):
+        if not about and not learn:
+            return self.c.print(mem.error("Say what the skill is for, for example /skills new how we release this project; or /skills learn to learn from this conversation"))
+        if learn and not self.session:
+            return self.c.print(mem.error("There is no conversation to learn from yet."))
+        model = self.model if self.model and self.model != "auto" else None
+        self.c.print(Text(f"  Writing the skill with {model or 'the default model'}…", style=DIM))
+        r = await self.api.post("/api/skills/generate", {"description": about, "project_id": pid, "session_id": self.session["id"] if learn else None, "model": model})
+        self.c.print(skillview.draft_view(r["draft"], r["warnings"], r["model"]))
+        d = r["draft"]
+        if not d["name"] or not d["instructions"].strip():
+            return self.c.print(mem.error("The model did not write a usable skill. Try again, or describe it in more detail."))
+        where = [("project", "Only this project"), ("user", "All projects")] if pid else [("user", "All projects")]
+        scope = where[0][0] if len(where) == 1 else await self._choose("Save the skill where?", [Option(label, key, "") for key, label in where])
+        if not scope or not await self._confirm(f"Save the skill “{d['name']}”?"):
+            return self.c.print(Text("  Not saved.", style=DIM))
+        try:
+            it = await self.api.post("/api/skills", {"scope": scope, "project_id": pid, "name": d["name"], "description": d["description"], "instructions": d["instructions"],
+                                                     "triggers": d["triggers"], "tags": d["tags"], "applies_to": d["applies_to"]})
+        except Exception as e:  # noqa: BLE001
+            return self.c.print(mem.error(str(e)))
+        self.c.print(Text.assemble(("  ✓ ", OK), "saved ", (it["name"], "bold"), (f"  {it['path']}", DIM), ("  It is used for requests that match it.", DIM)))
 
     async def cmd_remember(self, arg):
         if not self.project:
@@ -853,6 +933,8 @@ class Cli:
                     await self.approve(ev)
                     self.r.wait()
                     continue
+                if ev.get("type") == "skills_used":
+                    self.used_skills = [x["slug"] for x in ev.get("skills", [])]
                 self.r.handle(ev)
         except ApiError as e:
             self.r.quiet()
@@ -877,7 +959,40 @@ class Cli:
         except ApiError:
             pass
 
+    async def clarify(self, ev: dict):
+        """The agent's questions: each with its choices (and 'Something else' to type), or typed when it has none; Esc skips the rest."""
+        qs = (ev.get("detail") or {}).get("questions") or []
+        answers: list[str] = []
+        self.c.print(Text.assemble(("  ? ", PURPLE), (f"{ev.get('agent', 'The agent')} asks " + ("a question" if len(qs) == 1 else f"{len(qs)} questions"), "bold")))
+        for i, q in enumerate(qs):
+            self.c.print(Text(f"  {i + 1}. {q['question']}", style="bold"))
+            picked: list[str] = []
+            if q["choices"]:
+                opts = [Option(c, c, "recommended" if k == 0 and not q.get("multi_select") else "") for k, c in enumerate(q["choices"])] + [Option("Something else…", "\0other"), Option("Skip", "\0skip")]
+                while True:
+                    v = await self._choose(q["question"] + (" (pick one at a time, then Done)" if q.get("multi_select") else ""),
+                                           ([Option("Done", "\0done")] if picked else []) + opts, current=q["choices"][0], hint="↑/↓ · Enter · Esc = skip")
+                    if v in (None, "\0skip"):
+                        break
+                    if v == "\0other":
+                        t = await self._ask("Your answer")
+                        picked = [t.strip()] if t and t.strip() else picked
+                        break
+                    if v == "\0done":
+                        break
+                    picked.append(v)
+                    if not q.get("multi_select"):
+                        break
+            else:
+                t = await self._ask(q["question"])
+                picked = [t.strip()] if t and t.strip() else []
+            answers.append(", ".join(picked))
+            self.c.print(Text(f"     → {answers[-1] or '(skipped)'}", style=DIM))
+        await self.api.respond(ev["id"], json.dumps(answers) if any(answers) else "reject")
+
     async def approve(self, ev: dict):
+        if ev.get("action") == "clarify":
+            return await self.clarify(ev)
         self.c.print(permission_panel(ev))
         v = await self._choose("Allow this?", [Option("Yes", "once", "just this once"), Option("Yes, for this session", "session", "don't ask again for this kind of action"),
                                           Option("No", "reject", "tell Zeus-Agent it was denied")], current="once", hint="↑/↓ · Enter · Esc = No")

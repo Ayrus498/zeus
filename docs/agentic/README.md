@@ -1,3 +1,10 @@
+---
+title: "Zeus-Agent: multi-agent development structure"
+aliases: []
+tags: [zeus, zeus/process, zeus/index]
+updated: 2026-12-04
+---
+
 # Zeus-Agent: multi-agent development structure
 
 How the Zeus-Agent repository is built, changed, tested and released by a team of specialised agents (human engineers and AI
@@ -12,14 +19,14 @@ model so that any new contributor or agent can pick up work with the same rules.
 
 | Document | Read it to learn | Owning agents |
 |---|---|---|
-| [ORCHESTRATION.md](ORCHESTRATION.md) | the agent roster, the work-item life cycle, hand-off contracts, gates, parallelism and escalation | Orchestrator |
-| [REQUIREMENTS.md](REQUIREMENTS.md) | what Zeus-Agent must do (functional and non-functional requirements, acceptance criteria, traceability) | Requirements Analyst |
-| [DESIGN.md](DESIGN.md) | how it is built: components, flows, interfaces, security design, decisions, and the multi-agent runtime the product itself is designed for | Architect, Security Reviewer |
-| [DEVELOPMENT.md](DEVELOPMENT.md) | how to change it: code ownership by agent, environment, commands, conventions, definition of done, release steps | Engineers, Docs and Release Engineer |
-| [TESTING.md](TESTING.md) | how it is verified: test layers, suites and counts, real-model and browser checks, evidence and regression rules | QA Engineer, Model Evaluator |
+| [Agent orchestration](ORCHESTRATION.md) | the agent roster, the work-item life cycle, hand-off contracts, gates, parallelism and escalation | Orchestrator |
+| [Requirements](REQUIREMENTS.md) | what Zeus-Agent must do (functional and non-functional requirements, acceptance criteria, traceability) | Requirements Analyst |
+| [Design](DESIGN.md) | how it is built: components, flows, interfaces, security design, decisions, and the multi-agent runtime the product itself is designed for | Architect, Security Reviewer |
+| [Development](DEVELOPMENT.md) | how to change it: code ownership by agent, environment, commands, conventions, definition of done, release steps | Engineers, Docs and Release Engineer |
+| [Testing](TESTING.md) | how it is verified: test layers, suites and counts, real-model and browser checks, evidence and regression rules | QA Engineer, Model Evaluator |
 
-These sit beside the existing product documents: [ARCHITECTURE.md](../ARCHITECTURE.md) (detailed design notes),
-[COMMANDS.md](../COMMANDS.md) (terminal UI reference), [../DEVELOPMENT_STATUS.md](../../DEVELOPMENT_STATUS.md) (what is done and how
+These sit beside the existing product documents: [Zeus-Agent architecture](../ARCHITECTURE.md) (detailed design notes),
+[`zeus --cli`: terminal UI and command reference](../COMMANDS.md) (terminal UI reference), [../DEVELOPMENT_STATUS.md](../../DEVELOPMENT_STATUS.md) (what is done and how
 it was verified) and [../RELEASE_NOTES.md](../../RELEASE_NOTES.md).
 
 ## The agents at a glance
@@ -64,7 +71,7 @@ flowchart LR
 ```
 
 Each arrow is a hand-off with a named artifact and a gate that must pass before the next stage starts. The details, including
-the task card template and the rules for running agents in parallel, are in [ORCHESTRATION.md](ORCHESTRATION.md).
+the task card template and the rules for running agents in parallel, are in [Agent orchestration](ORCHESTRATION.md).
 
 ## Rules that apply to every agent
 

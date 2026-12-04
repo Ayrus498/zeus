@@ -139,3 +139,18 @@ async def test_a_real_run_records_each_model_call_with_measured_times(harness, d
     assert 180 <= t["first_token_ms"] < 1500 and t["total_ms"] >= t["first_token_ms"] + 40         # the wait before the first token, then the generation
     assert (t["load_ms"], t["prompt_eval_ms"], t["eval_ms"]) == (7, 20, 50) and t["tokens_per_sec"] == 60.0
     assert db.one("SELECT input_tokens i, output_tokens o FROM sessions WHERE id=?", (s["id"],)) == {"i": 12, "o": 3}      # the session totals are unchanged
+
+
+def test_each_conversation_says_which_models_generated_it(world):
+    db, log, sm, proj, s = world
+    for model, n in (("qwen3:8b", 3), ("llama3.2:3b", 1)):                                            # the user changed the model half way
+        for _ in range(n):
+            log.record(s["id"], model=model, usage={"prompt_eval_count": 100, "eval_count": 20}, started=0.0, first=0.1, ended=1.0)
+    other = sm.create(proj["id"], title="second", model="m9")
+    log.record(other["id"], model="m9", usage={"prompt_eval_count": 7, "eval_count": 3}, started=0.0, first=0.1, ended=1.0)
+    rows = {r["id"]: r for r in log.sessions()["sessions"]}
+    assert rows[s["id"]]["models"] == [{"model": "qwen3:8b", "calls": 3, "input": 300, "output": 60}, {"model": "llama3.2:3b", "calls": 1, "input": 100, "output": 20}]
+    assert rows[other["id"]]["models"] == [{"model": "m9", "calls": 1, "input": 7, "output": 3}]                # (the session's own current model is not what it reports)
+    assert log.session(s["id"])["models"] == rows[s["id"]]["models"]
+    empty = sm.create(proj["id"], title="no calls yet", model="m1")
+    assert {r["id"]: r for r in log.sessions()["sessions"]}[empty["id"]]["models"] == [] and log.session(empty["id"])["models"] == []

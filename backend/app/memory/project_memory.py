@@ -93,6 +93,34 @@ def append(project_path: str, note: str) -> tuple[str, bool]:
     return line, True
 
 
+def _unique_line(project_path: str, old_text: str) -> tuple[list[str], int]:
+    lines = read(project_path).splitlines()
+    needle = old_text.strip().lower().lstrip("-*• ")
+    if not needle:
+        raise ValueError("old_text is empty")
+    hits = [i for i, l in enumerate(lines) if l.lstrip().startswith(("-", "*", "•")) and needle in l.lower()]
+    if not hits:
+        raise ValueError("no note contains that text")
+    if len(hits) > 1:
+        raise ValueError(f"{len(hits)} notes contain that text: use more of it so only one matches")
+    return lines, hits[0]
+
+
+def patch(project_path: str, old_text: str, note: str) -> str:
+    """Replace the one note that contains `old_text` by `note`; returns the new note."""
+    lines, i = _unique_line(project_path, old_text)
+    lines[i] = "- " + clean_note(note)
+    write(project_path, "\n".join(lines))
+    return lines[i][2:]
+
+
+def remove(project_path: str, old_text: str) -> str:
+    lines, i = _unique_line(project_path, old_text)
+    gone = lines.pop(i)
+    write(project_path, "\n".join(lines))
+    return gone.lstrip("-*• ").strip()
+
+
 def prompt_block(project_path: str) -> str:
     """Text appended to the system prompt, or ''."""
     text = read(project_path).strip()

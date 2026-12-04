@@ -8,15 +8,25 @@ export interface ModelMeta { name: string; context_length: number | null; size: 
 export interface TreeNode { name: string; path: string; is_dir: boolean; symlink: boolean }
 export interface OllamaStatus { connected: boolean; version?: string; endpoint: string; error?: string; loaded?: string[] }
 /** An agent (persona for a chat) or a skill (instructions the agent can load), saved as a Markdown file in <project>/.zeus or ~/.zeus. */
-export interface KitItem { kind: "agent" | "skill"; slug: string; name: string; description: string; scope: "project" | "user"; model: string | null; tools: string[]; instructions: string; path: string }
-export interface Kit { agents: KitItem[]; skills: KitItem[]; project: boolean }
+export interface KitItem { kind: "agent" | "skill"; slug: string; name: string; description: string; scope: "project" | "user" | "builtin"; model: string | null; tools: string[]; instructions: string; path: string;
+  triggers?: string[]; tags?: string[]; applies_to?: string[]; readonly?: boolean }
+export interface Kit { agents: KitItem[]; skills: KitItem[]; project: boolean; auto_skills?: boolean; learning?: boolean; learning_last?: { at: number; what: string } | null }
+/** A skill drafted by a local model (POST /api/skills/generate): nothing is saved until the user saves it. */
+export interface SkillDraft { name: string; description: string; triggers: string[]; tags: string[]; applies_to: string[]; instructions: string }
+export interface SkillChoice { slug: string; name: string; scope: string; score: number; why: string[] }
+export interface SkillPreview { auto_skills: boolean; project_types: string[]; request_types: string[]; picked: SkillChoice[] }
+/** Memory that follows you across projects (GET /api/memory): about you, and the agent's own notes. */
+export interface MemoryTarget { target: "user" | "notes"; label: string; text: string; entries: string[]; path: string; chars: number; limit: number; percent: number }
 /** The agent needs a project folder (the chat has none yet) and asks for one in the chat. */
-export interface PermissionRequest { id: string; agent: string; project: string; action: string; target: string; reason: string; detail: { diff?: string; content?: string; cwd?: string }; session_id: number }
+export interface PermissionRequest { id: string; agent: string; project: string; action: string; target: string; reason: string; detail: { diff?: string; content?: string; cwd?: string; questions?: { question: string; choices: string[]; multi_select: boolean }[] }; session_id: number }
 export interface ChangeEntry { path: string; status: "created" | "modified" | "deleted" }
 export interface Execution { id: number; command: string; started: number; exit_code: number | null; status: string; output: string }
 export interface Usage { prompt_tokens: number; output_tokens: number; tokens_per_sec: number | null; session_input: number; session_output: number; context_used: number }
 
+export interface TodoItem { id: string; content: string; status: "pending" | "in_progress" | "completed" | "cancelled"; parent?: string }
 export type TimelineItem =
+  | { kind: "plan"; todos: TodoItem[] }
+  | { kind: "subagent"; index: number; status: string; goal: string; role: string; summary?: string }
   | { kind: "user"; text: string }
   | { kind: "assistant"; agent: string; text: string; streaming?: boolean }
   | { kind: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; ok?: boolean }
@@ -136,9 +146,16 @@ export interface ResetReport { items: { id: string; ok: boolean; files: number; 
 /** The Orchestrator pipeline of a project (GET /api/orchestrator/{id}); see backend/app/orchestrator. */
 export type OrchStatus = "pending" | "running" | "review" | "approved" | "stale" | "failed";
 export interface OrchStage { n: number; key: string; name: string; agent: string; role: string; doc: string; exists: boolean; chars: number; model: string | null;
-  blocked: string | null; status: OrchStatus; attempts: number; reason: string; change: string; updated: number }
-export interface OrchView { project: { id: number; name: string; path: string }; pipeline: OrchPipeline; pipelines: OrchPipeline[]; request: string; session_id: number | null; running: boolean; models: Record<string, string>;
-  roles: string[]; default_coder: string; default_coder_installed: boolean; auto_proceed: boolean; current_run: string | null; test_command: string; detected_test_command: string | null; stages: OrchStage[]; changes: { at: number; text: string; from_stage: number }[]; changelog: boolean }
+  blocked: string | null; status: OrchStatus; attempts: number; reason: string; change: string; updated: number; skills?: string[] }
+export interface OrchView { parent?: { pipeline: string; request: string } | null; children?: OrchChild[]; merge?: OrchMerge; write_set?: string[]; project: { id: number; name: string; path: string }; pipeline: OrchPipeline; pipelines: OrchPipeline[]; request: string; session_id: number | null; running: boolean; models: Record<string, string>;
+  roles: string[]; default_coder: string; default_coder_installed: boolean; recommended: Record<string, { model: string | null; why: string }>; installed: string[]; sandbox: { mode: "bwrap" | "off"; ready: boolean; why: string }; auto_proceed: boolean; current_run: string | null; test_command: string; detected_test_command: string | null; stages: OrchStage[]; changes: { at: number; text: string; from_stage: number }[]; changelog: boolean; thread?: ThreadMsg[] }
+export interface OrchPlanRequirement { id: string; kind: "functional" | "non-functional"; text: string; criterion: boolean; traced: boolean; cases: string[]; written_up: boolean }
+export interface OrchPlan { requirements: OrchPlanRequirement[]; cases: { id: string; text: string; covers: string[]; written_up: boolean }[]; gaps: Record<string, string>; has_ids: boolean }
+export interface OrchHistory { steps: { id: number; path: string; op: string; created: number; size: number }[]; mark: number; running: boolean }
+export interface OrchRestore { restored: string[]; deleted: string[]; skipped: string[]; denied: string[]; mark: number }
+export interface LogEvent { v: number; seq: number; t: number; session: string; run?: string; name: string; type: string; agent?: string; stage?: number; data: Record<string, unknown> }
+export interface LogPage { events: LogEvent[]; last_seq: number; dropped: number }
+export interface OrchProcess { stages: { n: number; models: string[]; requests: number; peak_tokens: number; window: number; trims: number; tokens_cut: number; escalations: { from: string; to: string; reason: string }[]; fix_rounds: number; fix_max: number; fix_reason: string; review: { applied: boolean | null; reason: string; model: string } | null }[] }
 export interface OrchRunSummary { id: string; label: string; started: number; ended: number; events: number }
 export interface OrchEvent { t: number; run: string; kind: string; stage?: number; agent?: string; model?: string; tool?: string; args?: string; ok?: boolean; result?: string; ms?: number;
   status?: string; reason?: string; round?: number; repair_round?: number; tests?: string[]; failing?: string[]; command?: string; label?: string; text?: string; attempt?: number }
@@ -148,20 +165,34 @@ export interface OrchReport { run: string; label: string; started: number; secon
   totals: { tool_calls: number; repair_rounds: number; failing_tests: number; stage_seconds: number }; markdown?: string }
 export interface OrchRunDetail { run: string; label: string; events: OrchEvent[]; timeline: { t: number; stage: number; status: string }[]; report: OrchReport }
 export interface OrchDocFile { name: string; kind: "stage" | "changelog" | "report" | "other"; stage: number | null; stage_name: string | null; size: number; modified: number }
-/** The Orchestrator's workspace folder, its projects, and the normal projects below the workspace that could be added (GET /api/orchestrator/workspace). */
-export interface OrchPipeline { id: string; name: string; created?: number }
-export type OrchProjectRow = Project & { workspace: string | null; pipelines: OrchPipeline[] };
-export interface OrchListing { workspace: string | null; workspaces: string[]; projects: OrchProjectRow[]; candidates: (Project & { workspace: string })[] }
+/** The Orchestrator's projects (any folder you opened or created) and the normal projects that could become one (GET /api/orchestrator/projects). */
+export interface OrchPipeline { id: string; name: string; created?: number; parent?: string }
+export type OrchProjectRow = Project & { pipelines: OrchPipeline[] };
+export interface OrchListing { projects: OrchProjectRow[]; candidates: Project[]; warning?: string }
 /** The studio: every pipeline of every Orchestrator project (GET /api/orchestrator/studio). */
+/** A child pipeline the Orchestrator spawned: its write set, whether it waits for a lock (and for which pipeline), its worktree and branch, and its result when it has finished. */
+export interface OrchChild { stages?: { n: number; name: string; status: OrchStatus }[]; request?: string; id: string; name: string; status: "queued" | "running" | "done" | "failed" | "stopped"; write_set: string[]; waiting_for?: string | null; waiting_on?: string | null; reason?: string; branch?: string | null; worktree?: string | null; in_main?: boolean }
+export interface OrchMerge { status: "none" | "waiting" | "ready" | "running" | "conflict" | "done"; order?: string[]; merged?: string[]; skipped?: { id: string; why: string }[]; conflicts?: string[]; branch?: string; message?: string }
 export interface OrchStudioStage { n: number; name: string; agent: string; status: OrchStatus; reason: string; attempts: number; seconds: number; tool_calls: number; repair_rounds: number; failing_tests: number }
 export interface OrchStudioCard {
-  project: { id: number; name: string; path: string }; workspace: string | null; pipeline: { id: string; name: string }; request: string; auto_proceed: boolean; current_run: string | null;
+  permissions: { id: string; action: string; target: string }[];
+  project: { id: number; name: string; path: string }; pipeline: { id: string; name: string }; request: string; auto_proceed: boolean; current_run: string | null;
+  parent?: { pipeline: string; request: string } | null; write_set?: string[]; children?: OrchChild[]; merge?: OrchMerge; waiting_lock?: { waiting_for: string; on: string } | null; worktree?: string | null;
   stages: OrchStudioStage[]; approved: number; total: number; review: number[]; failed: number[]; updated: number; repair_rounds: number; tool_calls: number;
   running: { stage: number; agent: string; model: string; since: number | null; tool: string | null; args: string | null; last_t: number | null } | null;
 }
-export interface OrchStudio { workspaces: string[]; pipelines: OrchStudioCard[]; totals: { pipelines: number; running: number; waiting: number; failed: number; done: number; approved_stages: number } }
+export interface OrchStudio { pipelines: OrchStudioCard[]; totals: { pipelines: number; running: number; waiting: number; permissions: number; failed: number; done: number; approved_stages: number } }
 export interface OrchActivity { t: number; project_id: number; project: string; pipeline_id: string; pipeline: string; run: string; kind: string; stage: number | null; agent: string | null; model: string | null;
   tool: string | null; path: string | null; ok: boolean | null; text: string }
+/** What Launch does for a finished project (GET /api/orchestrator/{id}/launch). */
+export type LaunchKind = "web" | "static" | "terminal" | "desktop" | "unknown";
+export interface LaunchPlan { kind: LaunchKind; command: string; port: number | null; url: string | null; why: string; alternatives?: LaunchPlan[] }
+export interface LaunchView { ready: boolean; blocked: string | null; plan: LaunchPlan; describe: string; override: Partial<{ kind: LaunchKind; command: string; port: number }>;
+  running: { url: string | null; command: string; kind: LaunchKind; pid: number; since: number } | null }
+export interface LaunchResult { ok: boolean; kind: LaunchKind; url?: string | null; opened?: string; terminal?: string; command?: string; already?: boolean; pid?: number; note?: string }
+/** Preparing and running the deployment, after the last stage (GET /api/orchestrator/{id}/deploy). */
+export interface DeployView { ready: boolean; blocked: string | null; status: "pending" | "running" | "review" | "failed"; reason: string; updated: number; command: string; skills: string[]; running: boolean;
+  doc: string | null; files: string[]; model: string | null }
 export interface OrchPending { projects: Record<string, { review: number[]; running: boolean }> }
 export interface OrchDocument { doc: string; exists: boolean; text: string; template: string }
 
@@ -182,10 +213,23 @@ export interface UsageStat { avg: number | null; median?: number | null; p95?: n
 export interface UsageSummary {
   turns: number; recorded_input: number; recorded_output: number; busy_ms: number; first_token_ms: UsageStat; total_ms: UsageStat; tokens_per_sec: UsageStat; partial: boolean;
 }
-export interface UsageSessionRow { id: number; title: string; model: string | null; created: number; updated: number; input_tokens: number; output_tokens: number; project: string | null; has_folder: boolean; turns: number }
+/** The models that generated a conversation, with what each one did (a conversation can change models). */
+export interface UsageModel { model: string | null; calls: number; input: number; output: number }
+export interface UsageSessionRow { id: number; title: string; model: string | null; models?: UsageModel[]; created: number; updated: number; input_tokens: number; output_tokens: number; project: string | null; has_folder: boolean; turns: number }
 export interface UsageSessions { version: string; sessions: UsageSessionRow[]; totals: { input_tokens: number; output_tokens: number; sessions: number } }
 export interface UsageSessionData {
-  version: string; truncated: boolean; summary: UsageSummary; turns: UsageTurn[];
+  version: string; truncated: boolean; summary: UsageSummary; turns: UsageTurn[]; models?: UsageModel[];
   session: { id: number; title: string; model: string | null; num_ctx: number | null; created: number; updated: number; input_tokens: number; output_tokens: number };
 }
 export type Unchanged = { version: string; unchanged: true };
+
+/** The Orchestrator's Debug prompt (GET /api/orchestrator/{id}/debug): the reports, what the debugger found and changed, and the latest steps of the one that is running. */
+export interface DebugEntry { id: string; text: string; status: "running" | "done" | "failed"; summary: string; files: string[]; tests: string; launch?: string; skills: string[]; at: number; updated: number }
+export interface DebugView { entries: DebugEntry[]; running: boolean; busy: boolean; steps: { tool: string; args: string; ok: boolean; t: number }[]; model: string | null; context: { launch_log: boolean; test_results: boolean; request: boolean } }
+
+/** A line of a pipeline's console (GET /api/orchestrator/{id}/console): kept in the project's .zeus folder, so it can be scrolled back through later. */
+export interface ConsoleLine { n: number; t: number; stage: number | null; kind: "tool" | "text" | "notice" | "error" | "end" | "out" | "result" | "ask"; text: string }
+export interface ConsolePage { lines: ConsoleLine[]; first: number; last: number; more: boolean }
+
+/** One message of the conversation beside the pipeline: what you sent (request, feedback, change request, debug report) and what came back. */
+export interface ThreadMsg { id: string; role: "user" | "system"; kind: "request" | "feedback" | "change" | "debug" | "stage" | "approved" | "note"; text: string; at: number; stage?: number; ref?: string; status?: string }

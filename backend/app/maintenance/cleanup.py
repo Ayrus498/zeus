@@ -1,7 +1,8 @@
 """Remove everything Zeus-Agent keeps for ONE user. Run by the package's removal script (as that user, never as root):  python -m app.maintenance.cleanup [--dry-run]
 
 What `apt remove zeus` takes with it, for every user that used Zeus-Agent, are the SYSTEM locations in the user's home folder only:
-  * ~/.zeus (settings copy, last-session pointer) and ~/.local/share/zeus (database with conversations and settings, logs, terminal history, python shim),
+  * ~/.zeus, the tool's own folder, with everything in it (settings, last-session pointer, skills, agents, notes about you, conversations that have no folder) and ~/.local/share/zeus (the database,
+    which is only an index of the folders, logs, terminal history, python shim),
   * the desktop window's own storage (~/.local/share, ~/.cache and ~/.config of `ai.zeus.desktop`: remembered window state, caches).
 Never touched: anything inside the user's projects (their files AND each project's own `.zeus` folder with its saved conversations and project memory: that is
 project data that travels with the project, and Zeus-Agent restores it when the project is opened again), Ollama and its models.
@@ -45,9 +46,8 @@ def plan(home: Path, zeus_home: Path, data_dir: Path) -> dict:
     """What would be removed: {"files": [...], "dirs": [...], "bytes": n}."""
     files: list[Path] = []
     files += reset.db_files(str(data_dir / "zeus.db"))
-    files += [zeus_home / n for n in ("settings.json", "state.json") if (zeus_home / n).is_file() and not (zeus_home / n).is_symlink()]
     files += reset.log_files(data_dir)
-    dirs = [d for d in window_dirs(home) if os.path.lexists(d)]
+    dirs = [d for d in [zeus_home, *window_dirs(home)] if os.path.lexists(d)]                  # (the whole of ~/.zeus: it holds the tool's configuration and nothing of the user's projects)
     size = sum(reset._lsize(f) for f in files) + sum(_tree_size(d) for d in dirs if d.is_dir() and not d.is_symlink())
     return {"files": files, "dirs": dirs, "bytes": size}
 

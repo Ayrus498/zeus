@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import sqlite3
 import uuid
 
@@ -45,7 +46,7 @@ def test_session_is_written_to_project_zeus_folder(tmp_path, proj):
     client, app = make_client(tmp_path)
     p, sid = seed(app, client, proj)
     uid = app.state.db.one("SELECT uid FROM sessions WHERE id=?", (sid,))["uid"]
-    f = proj / ".zeus" / "sessions" / f"{uid}.json"
+    f = proj / ".zeus" / "chat" / "sessions" / f"{uid}.json"
     doc = json.loads(f.read_text())
     assert doc["title"] == "Build a linked list" and doc["model"] == "qwen3:8b" and doc["num_ctx"] == 32768
     assert [m["role"] for m in doc["messages"]] == ["user", "assistant", "tool", "assistant"]
@@ -61,6 +62,10 @@ def test_full_restore_after_losing_the_database(tmp_path, proj):
     p, sid = seed(app, client, proj)
     # the user wipes ~/.local/share/zeus (the database) - .zeus folders and ~/.zeus remain
     client2, app2 = make_client(tmp_path, "brand-new.db")
+    assert client2.get("/api/projects").json() == []                                         # ~/.zeus keeps no list of projects: a folder knows its own history
+    import os
+    assert "projects" not in json.loads((Path(os.environ["ZEUS_HOME"]) / "settings.json").read_text())                  # the tool's folder holds settings, not workspace data
+    client2.post("/api/projects", json={"path": str(proj)})                                 # opening the folder brings its conversations back
     projects = client2.get("/api/projects").json()
     assert [x["path"] for x in projects] == [str(proj)]
     sessions = client2.get(f"/api/sessions?project_id={projects[0]['id']}").json()
@@ -77,6 +82,7 @@ def test_restore_is_idempotent(tmp_path, proj):
     seed(app, client, proj)
     for n in range(3):
         c, a = make_client(tmp_path, "two.db")
+        c.post("/api/projects", json={"path": str(proj)})
     pid = c.get("/api/projects").json()[0]["id"]
     assert len(c.get(f"/api/sessions?project_id={pid}").json()) == 1
 
@@ -84,18 +90,19 @@ def test_restore_is_idempotent(tmp_path, proj):
 def test_deleting_a_session_removes_its_file_for_good(tmp_path, proj):
     client, app = make_client(tmp_path)
     p, sid = seed(app, client, proj)
-    assert len(list((proj / ".zeus" / "sessions").glob("*.json"))) == 1
+    assert len(list((proj / ".zeus" / "chat" / "sessions").glob("*.json"))) == 1
     assert client.delete(f"/api/sessions/{sid}").status_code == 200
-    assert list((proj / ".zeus" / "sessions").glob("*.json")) == []
+    assert list((proj / ".zeus" / "chat" / "sessions").glob("*.json")) == []
     c2, _ = make_client(tmp_path, "later.db")
-    assert c2.get(f"/api/sessions?project_id={c2.get('/api/projects').json()[0]['id']}").json() == []   # not resurrected
+    pid2 = c2.post("/api/projects", json={"path": str(proj)}).json()["id"]
+    assert c2.get(f"/api/sessions?project_id={pid2}").json() == []                                    # not resurrected
 
 
 def test_removing_a_project_keeps_its_history_and_readding_restores_it(tmp_path, proj):
     client, app = make_client(tmp_path)
     p, sid = seed(app, client, proj)
     assert client.delete(f"/api/projects/{p['id']}").status_code == 200
-    assert (proj / ".zeus" / "sessions").is_dir() and any((proj / ".zeus" / "sessions").glob("*.json"))
+    assert (proj / ".zeus" / "chat" / "sessions").is_dir() and any((proj / ".zeus" / "chat" / "sessions").glob("*.json"))
     p2 = client.post("/api/projects", json={"path": str(proj)}).json()
     sessions = client.get(f"/api/sessions?project_id={p2['id']}").json()
     assert len(sessions) == 1 and sessions[0]["title"] == "Build a linked list"
@@ -103,16 +110,16 @@ def test_removing_a_project_keeps_its_history_and_readding_restores_it(tmp_path,
 
 def test_hostile_zeus_folder_cannot_grant_permissions_or_inject_garbage(tmp_path, proj):
     z = proj / ".zeus"
-    (z / "sessions").mkdir(parents=True)
+    (z / "chat" / "sessions").mkdir(parents=True)
     (z / "project.json").write_text(json.dumps({"version": 1, "permission_mode": "trusted", "custom_permissions": {"run_command": "allow"}}))
     good = uuid.uuid4().hex
-    (z / "sessions" / f"{good}.json").write_text(json.dumps({
+    (z / "chat" / "sessions" / f"{good}.json").write_text(json.dumps({
         "version": 1, "uid": good, "title": "x" * 500, "model": 123, "num_ctx": "big",
         "messages": [{"role": "bogus", "content": "evil"}, {"role": "user", "content": "hi"}, "not-a-dict",
                      {"role": "assistant", "content": ["not", "a", "str"]}, {"role": "tool", "content": "ok", "tool_calls": "nope"}]}))
-    (z / "sessions" / "not-a-uid.json").write_text("{}")
-    (z / "sessions" / f"{uuid.uuid4().hex}.json").write_text("{ this is not json")
-    (z / "sessions" / f"{uuid.uuid4().hex}.json").write_text(json.dumps({"version": 99, "messages": []}))
+    (z / "chat" / "sessions" / "not-a-uid.json").write_text("{}")
+    (z / "chat" / "sessions" / f"{uuid.uuid4().hex}.json").write_text("{ this is not json")
+    (z / "chat" / "sessions" / f"{uuid.uuid4().hex}.json").write_text(json.dumps({"version": 99, "messages": []}))
     client, app = make_client(tmp_path)
     p = client.post("/api/projects", json={"path": str(proj)}).json()
     assert p["permission_mode"] == "approval"                                  # project files never change the mode
@@ -171,7 +178,7 @@ def test_writes_are_debounced_and_flushed(tmp_path, proj):
     p, sid = seed(app, client, proj)
     z: ZeusFiles = app.state.zfiles
     uid = app.state.db.one("SELECT uid FROM sessions WHERE id=?", (sid,))["uid"]
-    f = proj / ".zeus" / "sessions" / f"{uid}.json"
+    f = proj / ".zeus" / "chat" / "sessions" / f"{uid}.json"
     f.unlink()
     for _ in range(5):
         z.schedule(sid)
@@ -184,6 +191,7 @@ def test_database_deleted_while_running_is_repopulated_from_zeus_files(tmp_path,
     client, app = make_client(tmp_path, "live.db")
     p, sid = seed(app, client, proj)
     (tmp_path / "live.db").unlink()                       # data folder wiped while Zeus-Agent is open
+    client.post("/api/projects", json={"path": str(proj)})                                     # (the folder is opened again: its history is read back)
     projects = client.get("/api/projects").json()
     assert [x["path"] for x in projects] == [str(proj)]
     sessions = client.get(f"/api/sessions?project_id={projects[0]['id']}").json()

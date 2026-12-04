@@ -21,7 +21,7 @@ ITEMS = {
     "conversations": {"label": "Conversations, projects and settings", "default": True,
                       "detail": "Everything in Zeus-Agent's database: conversations and their messages, the list of projects, settings, missions, command history of runs and downloads."},
     "project_data": {"label": "History and memory inside your projects", "default": True,
-                     "detail": "The <project>/.zeus folder of each known project: saved conversations and project memory. Your own project files are never touched."},
+                     "detail": "The <project>/.zeus folder of each known project: saved conversations, their token usage and project memory. Your own project files are never touched."},
     "home": {"label": "Settings copy and last-session pointer", "default": True,
              "detail": "~/.zeus/settings.json (the readable copy of your settings) and ~/.zeus/state.json (where `zeus --cli --continue` resumes)."},
     "logs": {"label": "Logs, terminal history and caches", "default": True,
@@ -66,9 +66,20 @@ def project_files(project_path: str) -> list[Path]:
     gi = z / ".gitignore"
     if gi.is_file() and not gi.is_symlink() and gi.read_text("utf-8", errors="replace").strip() == "*":
         files.append(gi)
-    files += [f for f in _tree_files(z / "sessions") if f.suffix in (".json", ".tmp")]
+    for base in (z / "chat", z / "orchestrator", z):                                           # the conversations and their token usage (the old layout has them directly in .zeus)
+        files += [f for f in _tree_files(base / "sessions") if f.suffix in (".json", ".tmp")]
+        files += [f for f in _tree_files(base / "usage") if f.suffix in (".jsonl", ".bak", ".tmp") or f.name.startswith(".usage-")]
+        files += [f for f in _tree_files(base / "events") if f.suffix == ".jsonl"]                 # the event log of each conversation (and its closed segments)
     files += [f for f in z.glob(".memory-*") if f.is_file() and not f.is_symlink()]
     return files
+
+
+def folderless_files(home: Path) -> list[Path]:
+    """The conversations that have no folder (and their token usage): ~/.zeus/chat/<id>/."""
+    root = home / "chat"
+    if root.is_symlink() or not root.is_dir():
+        return []
+    return [f for d in root.iterdir() if d.is_dir() and not d.is_symlink() for f in _tree_files(d) if f.name in ("session.json", "usage.jsonl", "usage.jsonl.bak") or f.suffix == ".tmp" or f.name.startswith(".usage-") or (f.name.startswith("events") and f.suffix == ".jsonl")]
 
 
 def db_files(db_path: str) -> list[Path]:
@@ -90,10 +101,12 @@ def plan(db, db_path: str, home: Path, data_dir: Path, project_paths: list[str])
     proj = {p: f for p, f in proj.items() if f}
     state = [home / n for n in ("settings.json", "state.json") if (home / n).is_file() and not (home / n).is_symlink()]
     logs = log_files(data_dir)
+    loose = folderless_files(home)
     rows = {
         "conversations": (counts, sum(_lsize(f) for f in db_files(db_path)), [str(db_path)], f"{_n(counts['projects'], 'project')}, {_n(counts['sessions'], 'conversation')}, {_n(counts['messages'], 'message')}"),
-        "project_data": ({"projects": len(proj), "files": sum(len(f) for f in proj.values())}, sum(_lsize(f) for fs in proj.values() for f in fs), [str(Path(p) / ".zeus") for p in proj],
-                         f"{_n(len(proj), 'project')} of yours ({_n(sum(len(f) for f in proj.values()), 'file')})"),
+        "project_data": ({"projects": len(proj), "files": sum(len(f) for f in proj.values()) + len(loose)}, sum(_lsize(f) for fs in proj.values() for f in fs) + sum(_lsize(f) for f in loose),
+                         [str(Path(p) / ".zeus") for p in proj] + ([str(home / "chat")] if loose else []),
+                         f"{_n(len(proj), 'project')} of yours ({_n(sum(len(f) for f in proj.values()), 'file')})" + (f" and {_n(len(loose), 'file')} of chats with no folder" if loose else "")),
         "home": ({"files": len(state)}, sum(_lsize(f) for f in state), [str(f) for f in state], f"{_n(len(state), 'file')} in {home}"),
         "logs": ({"files": len(logs)}, sum(_lsize(f) for f in logs), [str(f) for f in logs], f"{_n(len(logs), 'file')} in {data_dir}"),
     }
@@ -163,7 +176,14 @@ def run(db, db_path: str, ids: list[str], home: Path, data_dir: Path, project_pa
                     freed += _unlink(f, errors)
                     files += 1
                 z = Path(p) / ".zeus"
-                _rmdirs([z / "sessions", z])
+                _rmdirs([z / "chat" / "sessions", z / "chat" / "usage", z / "chat" / "events", z / "chat", z / "orchestrator" / "sessions", z / "orchestrator" / "usage", z / "orchestrator" / "events", z / "sessions", z / "usage", z])
+            loose = folderless_files(home)
+            for f in loose:
+                freed += _unlink(f, errors)
+                files += 1
+            for d in {f.parent for f in loose}:
+                _rmdirs([d])
+            _rmdirs([home / "chat"])
         elif key == "home":
             for n in ("settings.json", "state.json"):
                 f = home / n

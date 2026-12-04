@@ -98,7 +98,8 @@ fi
 # Never ship developer bytecode caches inside the package.
 find backend/app -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
-echo "Preparing offline Python wheelhouse..."
+echo "Preparing the bundled Python and the offline wheelhouse (backend and document converter)..."
+packaging/fetch-python.sh
 packaging/make-wheelhouse.sh
 
 echo "Pre-fetching Rust crates (first run can take several minutes on a slow network)..."

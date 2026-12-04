@@ -1,4 +1,4 @@
-import { Files, GitCompare, Gauge, SquareTerminal } from "lucide-react";
+import { Files, GitCompare, Gauge, Sparkles, SquareTerminal } from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
 import { ProjectsSidebar } from "../features/projects/ProjectsSidebar";
 import { Timeline } from "../features/chat/Timeline";
@@ -13,6 +13,7 @@ import { UsagePanel } from "../features/models/UsagePanel";
 import { ModelsWindow } from "../features/models/ModelsWindow";
 import { ToastHost } from "../features/models/ToastHost";
 import { FileTree } from "../features/file-explorer/FileTree";
+import { SkillsPanel } from "../features/skills/SkillsPanel";
 import { ChangesPanel } from "../features/file-explorer/ChangesPanel";
 // The editor (Monaco) is large: it loads only when a file or diff is first opened.
 const FileViewer = lazy(() => import("../features/file-explorer/FileViewer").then((m) => ({ default: m.FileViewer })));
@@ -31,7 +32,7 @@ const LEFT_MIN = 256;    // original sidebar width (w-64)
 const RIGHT_MIN = 440;   // original right pane width
 const CENTER_MIN = 420;  // always keep the conversation usable
 
-const TABS: Array<[RightTab, string, typeof Files]> = [["files", "Files", Files], ["changes", "Changes", GitCompare], ["terminal", "Terminal", SquareTerminal], ["usage", "Usage", Gauge], ...TOOLS.map((t) => [t.id, t.label, t.icon] as [RightTab, string, typeof Files])];
+const TABS: Array<[RightTab, string, typeof Files]> = [["files", "Files", Files], ["changes", "Changes", GitCompare], ["terminal", "Terminal", SquareTerminal], ["usage", "Usage", Gauge], ["skills", "Skills", Sparkles], ...TOOLS.map((t) => [t.id, t.label, t.icon] as [RightTab, string, typeof Files])];
 
 export function AppLayout() {
   const { timeline, rightTab, setRightTab, openFile, changes, backendUp, ollama, project, view, session } = useApp();
@@ -77,7 +78,7 @@ export function AppLayout() {
                 <Icon size={13} />{label}{id === "changes" && changes.length > 0 && <span className="rounded bg-accent px-1 text-[10px] text-accent-foreground">{changes.length}</span>}</button>))}
           </nav>
           <div className={cn("min-h-0 overflow-auto", openFile && !tool?.fullHeight ? "h-[38%] shrink-0" : "flex-1")}>
-            {rightTab === "files" && <FileTree />}{rightTab === "changes" && <ChangesPanel />}{rightTab === "terminal" && <TerminalPanel />}{rightTab === "usage" && <UsagePanel />}{tool && <tool.Panel />}
+            {rightTab === "files" && <FileTree />}{rightTab === "changes" && <ChangesPanel />}{rightTab === "terminal" && <TerminalPanel />}{rightTab === "usage" && <UsagePanel />}{rightTab === "skills" && <SkillsPanel />}{tool && <tool.Panel />}
           </div>
           {openFile && !tool?.fullHeight && <div className="min-h-0 flex-1"><Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading editor…</div>}><FileViewer /></Suspense></div>}
         </section>

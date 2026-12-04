@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from ..core.config import DATA_DIR, MAX_OUTPUT_CHARS
+from .sandbox import Sandbox, findings
+from .sandbox_net import RegistryProxy
 
 OnChunk = Callable[[str, str], Awaitable[None]]  # (stream, text)
 
@@ -42,16 +44,26 @@ class Runner:
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.cancelled: set[str] = set()
 
-    async def run(self, run_id: str, command: str, cwd: str, timeout: int, on_chunk: OnChunk | None = None) -> RunResult:
+    async def run(self, run_id: str, command: str, cwd: str, timeout: int, on_chunk: OnChunk | None = None, sandbox: Sandbox | None = None, network: str = "off") -> RunResult:
+        """Run a shell command. With a `sandbox` it runs inside it (raises SandboxError when it cannot start: the command is then not run) with `network` "off" or "registries"; the result says what the sandbox did."""
         start = time.time()
-        env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONHOME")}
-        env["PYTHONUNBUFFERED"] = "1"
-        shim = shim_dir()
-        if shim:
-            env["PATH"] = env.get("PATH", "") + os.pathsep + shim
+        plan = proxy = None
+        if sandbox is not None and sandbox.active:
+            plan = sandbox.plan(command, network=network)
+            if network == "registries":
+                proxy = RegistryProxy(plan.dir / "proxy.sock", plan.registries, plan.ports)
+                await proxy.start()
+            argv, env, new_session = plan.argv, plan.env, True
+        else:
+            env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONHOME")}
+            env["PYTHONUNBUFFERED"] = "1"
+            shim = shim_dir()
+            if shim:
+                env["PATH"] = env.get("PATH", "") + os.pathsep + shim
+            argv, new_session = ["bash", "-c", command], True
         proc = await asyncio.create_subprocess_exec(
-            "bash", "-c", command, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
+            *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=new_session)
         self.procs[run_id] = proc
         buf: list[str] = []
         size = 0
@@ -83,6 +95,13 @@ class Runner:
             raise
         finally:
             self.procs.pop(run_id, None)
+            if proxy:
+                try:
+                    await proxy.stop()
+                except BaseException:  # noqa: BLE001 - also when cancelled: the sockets are removed below
+                    pass
+            if plan is not None:
+                plan.cleanup()
         if run_id in self.cancelled:
             self.cancelled.discard(run_id)
             status = "cancelled"
@@ -91,7 +110,10 @@ class Runner:
         except Exception:
             pass
         out = "".join(buf)
-        return RunResult(exit_code=proc.returncode, status=status, output=out, duration=round(time.time() - start, 2))
+        res = RunResult(exit_code=proc.returncode, status=status, output=out, duration=round(time.time() - start, 2))
+        if plan is not None:
+            res["sandbox"] = {**plan.info, "findings": findings(out, proc.returncode, plan.info, proxy.denied if proxy else None), "reached": list(dict.fromkeys(proxy.allowed)) if proxy else []}
+        return res
 
     def cancel(self, run_id: str) -> bool:
         p = self.procs.get(run_id)

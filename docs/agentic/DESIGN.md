@@ -1,7 +1,14 @@
+---
+title: "Design"
+aliases: ["DESIGN"]
+tags: [zeus, zeus/process]
+updated: 2026-12-04
+---
+
 # Design
 
 Owners: **A2 Architect** (structure, interfaces, decisions) and **A8 Security Reviewer** (§6). This document is the map;
-the detailed notes for individual subsystems are in [../ARCHITECTURE.md](../ARCHITECTURE.md).
+the detailed notes for individual subsystems are in [Zeus-Agent architecture](../ARCHITECTURE.md).
 
 ## 1. System context
 
@@ -29,7 +36,8 @@ decision; a front end only renders requests and sends the user's answer.
 | Toolchain | `backend/app/toolchain` | tool schemas, argument validation, implementations; the permission engine (modes, per-action policy, session grants, command classification); the subprocess runner; text tool-call parsing. Mutating tools call the permission engine first | A3, A8 |
 | Model connectors | `backend/app/modelconnectors` | Ollama behind one contract (`base.py`): the Ollama client, catalogue and library, the model loader, downloads | A3 |
 | Model hub | `backend/app/modelhub` | Arena benchmark data, what fits this machine | A3 |
-| Memory | `backend/app/memory` | project memory notes, rolling summary | A3 |
+| Memory | `backend/app/memory` | project memory notes, memory about the user and Zeus-Agent's notes across projects, rolling summary | A3 |
+| Orchestrator | `backend/app/orchestrator` | the staged development pipeline: stages, approvals, repair rounds, deployment, launch | A3 |
 | Workspace | `backend/app/workspace` | project registry, conversations, live `SessionRuntime` event bus, `.zeus/` mirror and restore, `state.json` | A3 |
 | Documents | `backend/app/documents` | sandboxed document-to-Markdown conversion | A3 |
 | Maintenance | `backend/app/maintenance` | reset to a fresh installation, uninstall cleanup | A3, A8 |
@@ -77,6 +85,9 @@ conversation, to command output and to streaming code blocks, and the conversati
 * The system prompt states workflow and rules, including that run, execute and launch mean executing a file and that reading a file is not running it.
 * Small-model protection: text tool-call parsing, one retry for unparsable calls, saving a printed file through `create_file`, rejection of fabricated tool results, loop and oscillation guards.
 * Missions reuse the same loop in rounds with a reviewer call, and hard checks that override the reviewer.
+* Orchestration tools: `todo`, `clarify`, `execute_code` and `delegate_task` live in `toolchain/engine.py` (limits and pure parts in `toolchain/orchestration.py`); `delegate_task` runs subagents through the same `AgentEngine.loop` with a role's tools and no way to ask the user. `clarify` rides the pending-request channel that permissions use.
+* Learning loop: `agents/learning.py` runs after a completed request, in the background, and applies a small JSON review (memory, a skill, skill patches) through the same checks as the tools.
+* Skills are chosen per request (`workspace/skillselect.py`) and per Orchestrator phase.
 
 ### 4.2 Permissions
 Modes `read_only`, `approval` (default), `trusted` and `custom`. Policy is per action: read, create, edit, delete, run command, install, git commit and git push. Delete always asks. Session grants are keyed by action and target. Blocked commands (sudo, destructive patterns, pipe to shell) are never allowed.
@@ -88,7 +99,7 @@ The connector contract in `modelconnectors/base.py` (`status`, `list_models`, `s
 React, TypeScript, Tailwind, zustand, Monaco. State in `stores/app.ts`; HTTP and WebSocket in `services/`. Scrolling behaviour is in §3.3. The webview has no native `confirm()`, so confirmations are in-app dialogs.
 
 ### 4.5 Persistence
-SQLite for the working state; `<project>/.zeus/sessions/<uid>.json` and `~/.zeus/settings.json` as a human-readable durable copy restored at startup. Content under `.zeus/` is untrusted: permission modes are never read from it and the agent cannot write to it.
+SQLite as an index for the working state; the folders' own `.zeus` (`chat/` and `orchestrator/`, `~/.zeus/chat/<uid>/` for a chat with no folder) as the human-readable durable copy, and `~/.zeus/settings.json` for the tool's settings, restored at startup. Content under `.zeus/` is untrusted: permission modes are never read from it and the agent cannot write to it.
 
 ### 4.6 Terminal app
 prompt_toolkit full-screen layout (scrolling message window, pinned input box, status line) with a rich console that renders into the window. Output is card based: Markdown answer card, a box per command with exit status, one-line rows for reads and edits, shaded user bubbles. Each prompt and its output is a foldable turn. Commands run by `/shell` use the same box as agent commands.
@@ -134,7 +145,7 @@ Phase 1 runs one agent per session. The code is shaped so that several can share
 * the tool engine is stateless; state lives in `ToolContext`, so agents can run concurrently with separate contexts;
 * providers are behind an interface.
 
-The development model in [ORCHESTRATION.md](ORCHESTRATION.md) mirrors this: an orchestrator, specialised agents with owned paths and a shared permission policy (the owner's approval).
+The development model in [Agent orchestration](ORCHESTRATION.md) mirrors this: an orchestrator, specialised agents with owned paths and a shared permission policy (the owner's approval).
 
 ## 9. Decisions
 

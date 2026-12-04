@@ -1,3 +1,10 @@
+---
+title: "`zeus --cli`: terminal UI and command reference"
+aliases: ["COMMANDS"]
+tags: [zeus, zeus/cli]
+updated: 2026-12-04
+---
+
 # `zeus --cli`: terminal UI and command reference
 
 `zeus --cli` is Zeus-Agent in your terminal: a chat-style coding agent that runs on your local Ollama models and
@@ -43,7 +50,7 @@ Results appear as cards in the conversation (not saved with it); other commands 
 | `/context` (`/ctx`) | Card with the context meter, messages sent vs kept, summary and memory in use |
 | `/compact` | Summarises older messages; card with before/after tokens and the summary; "Undo" button |
 | `/summary [reset]` | Shows the summary, or forgets it |
-| `/memory [show\|add <note>]` | Opens the project-memory editor; `show` prints it; `add` appends a note |
+| `/memory [show\|add <note>]` | Opens the memory window (tabs: this project, about you, Zeus-Agent's notes); `show` prints project memory; `add` appends a note |
 | `/remember <note>` | Appends a note to project memory |
 | `/models`, `/best`, `/tokens` | Open the Models window, the benchmarks view, the Token usage window |
 | `/permissions [mode]` | Shows or sets Read only / Approval / Trusted |
@@ -70,7 +77,8 @@ Type `/` to open the live command menu (arrow keys and Tab).
 | `/context` | How full the context window is (meter), what is summarised, what project memory is in use |
 | `/compact` | Summarise the older messages now to free context window |
 | `/summary` | Show the rolling summary of this conversation; `/summary reset` forgets it |
-| `/memory` | Show project memory; `/memory add <note>`, `/memory clear` |
+| `/memory` | Show project memory; `/memory add <note>`, `/memory clear`; `/memory user` and `/memory notes` show the memory that follows you across projects (`/memory user add <text>`, `/memory user clear`) |
+| `/skills` (`/skill`) | List the skills (built in, yours, this project's); `/skills <name>` shows one; `/skills learning on|off` (learn from finished work in the background), `/skills try <request>` shows which skills a request would get and why; `/skills new <what it is for>` has a local model write one (you see the draft and confirm before it is saved); `/skills learn` writes one from this conversation; `/skills auto on\|off`; `/skills delete <name>` |
 | `/remember` | Save one note to project memory: `/remember Tests run with pytest -q` |
 | `/reset` | Return to a fresh installation: shows what would be removed, asks you to type `RESET` (add `models` to include downloaded models) |
 | `/best` | Which model is best for coding, agentic coding, agents, chat, vision or documents (Arena votes) and whether it runs on this computer. `/best coding`, `/best agents all` (include models that do not fit) |

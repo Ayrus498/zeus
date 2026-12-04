@@ -7,6 +7,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from ...toolchain.sandbox import backend_from
+
 from fastapi import APIRouter, HTTPException, Request
 
 from ...core import config
@@ -34,7 +36,7 @@ def router(ctx) -> APIRouter:
     @r.get("/api/settings")
     async def get_settings():
         return {"home": str(Path.home()), "ollama_url": provider().base_url, "default_model": db.get_setting("default_model"),
-                "default_num_ctx": int(db.get_setting("default_num_ctx", "16384")),
+                "default_num_ctx": int(db.get_setting("default_num_ctx", "16384")), "sandbox": backend_from(db.get_setting("sandbox")),
                 "modes": {k: v for k, v in MODES.items()}, "actions": ACTIONS}
 
     @r.put("/api/settings")
@@ -49,6 +51,10 @@ def router(ctx) -> APIRouter:
             db.set_setting("default_model", s.default_model)
         if s.default_num_ctx:
             db.set_setting("default_num_ctx", str(s.default_num_ctx))
+        if s.sandbox is not None:                                                  # the owner's decision: "bwrap" (the default) or "off" (the gated runner, no sandbox)
+            if s.sandbox not in ("bwrap", "off"):
+                raise HTTPException(400, 'sandbox must be "bwrap" or "off"')
+            db.set_setting("sandbox", s.sandbox)
         zfiles.write_home()
         return await get_settings()
 

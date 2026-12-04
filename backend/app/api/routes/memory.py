@@ -1,10 +1,12 @@
 """Project memory, the context meter and the rolling summary."""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
-from ...memory import project_memory
-from ..schemas import MemoryBody, NoteBody
+from ..guards import require_local_caller
+
+from ...memory import project_memory, user_memory
+from ..schemas import MemoryBody, MemoryTargetBody, NoteBody
 
 
 def router(ctx) -> APIRouter:
@@ -32,6 +34,30 @@ def router(ctx) -> APIRouter:
         except ValueError as e:
             raise HTTPException(400, str(e))
         return {**project_memory.info(path), "line": line, "added": added}
+
+    # ---- memory that follows you across projects: "user" (about you) and "notes" (the agent's own notes), see memory/user_memory.py
+    def target_or_404(target: str) -> str:
+        if target not in user_memory.TARGETS:
+            raise HTTPException(404, "unknown memory: use user or notes")
+        return target
+
+    @r.get("/api/memory")
+    async def all_memory(request: Request):
+        require_local_caller(request)                                   # it is personal: only the app itself may read it
+        return {t: user_memory.info(t) for t in user_memory.TARGETS}
+
+    @r.put("/api/memory/{target}")
+    async def put_target(target: str, b: MemoryTargetBody, request: Request):
+        require_local_caller(request)
+        t = target_or_404(target)
+        try:
+            if b.note.strip():
+                user_memory.add(t, b.note)
+            else:
+                user_memory.write(t, b.text)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return user_memory.info(t)
 
     def session_and_project(sid: int) -> tuple[dict, dict]:
         s = sessions.get(sid)

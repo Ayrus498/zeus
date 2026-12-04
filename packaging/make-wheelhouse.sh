@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
-# Download the backend's Python dependencies as wheels into build/wheelhouse so the .deb can install
-# them offline (no PyPI access at install time). Re-runs only when requirements or the Python version change.
+# Download every Python dependency of the package as wheels into build/wheelhouse so the .deb installs them offline (no PyPI at install time): the backend's own requirements AND the optional
+# document converter's (requirements-docs.txt), for the Python the package carries (build/python, see fetch-python.sh). Re-runs only when the requirements or that Python change.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+"$ROOT/packaging/fetch-python.sh"
+PY="$ROOT/build/python/bin/python3"
 OUT="$ROOT/build/wheelhouse"
 REQ="$ROOT/backend/requirements.txt"
-TAG="$(python3 -c 'import sys,platform;print(f"cp{sys.version_info.major}{sys.version_info.minor}-{platform.machine()}")')"
-STAMP="$(sha256sum "$REQ" | cut -d' ' -f1)-$TAG"
+REQDOCS="$ROOT/backend/requirements-docs.txt"
+TAG="$("$PY" -c 'import sys,platform;print(f"cp{sys.version_info.major}{sys.version_info.minor}-{platform.machine()}-{platform.python_version()}")')"
+STAMP="$(cat "$REQ" "$REQDOCS" | sha256sum | cut -d' ' -f1)-$TAG"
 
 if [ -f "$OUT/.stamp" ] && [ "$(cat "$OUT/.stamp")" = "$STAMP" ] && ls "$OUT"/*.whl >/dev/null 2>&1; then
   echo "wheelhouse up to date ($TAG, $(ls "$OUT"/*.whl | wc -l) wheels)"; exit 0
 fi
 rm -rf "$OUT"; mkdir -p "$OUT"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-python3 -m venv "$TMP/v"
+"$PY" -m venv "$TMP/v"
 echo "Downloading wheels for $TAG (needs PyPI once, at build time)..."
 "$TMP/v/bin/pip" download --quiet --disable-pip-version-check --only-binary=:all: \
-  --timeout "${PIP_TIMEOUT:-120}" --retries "${PIP_RETRIES:-10}" -r "$REQ" -d "$OUT"
-# Make sure the set really installs offline into a clean venv before we ship it.
+  --timeout "${PIP_TIMEOUT:-120}" --retries "${PIP_RETRIES:-10}" -r "$REQ" -r "$REQDOCS" -d "$OUT"
+# Both sets must really install offline into a clean environment of the bundled Python before we ship them.
 "$TMP/v/bin/pip" install --quiet --disable-pip-version-check --no-index --find-links "$OUT" -r "$REQ"
+"$TMP/v/bin/pip" install --quiet --disable-pip-version-check --no-index --find-links "$OUT" --target "$TMP/docs" -r "$REQDOCS"
 echo "$STAMP" > "$OUT/.stamp"
 echo "wheelhouse ready: $(ls "$OUT"/*.whl | wc -l) wheels, $(du -sh "$OUT" | cut -f1)"

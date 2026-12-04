@@ -7,6 +7,7 @@ from statistics import median
 
 from ..core import config
 from ..core.database import Database, now
+from ..workspace import usagefiles
 
 log = logging.getLogger("zeus.usage")
 EXPORT_FORMAT, EXPORT_VERSION = "zeus-usage", 1
@@ -45,9 +46,12 @@ class UsageLog:
                 tps = comp / ((total_ms - first_ms) / 1000)               # the engine gave no generation time: measured from the first chunk
             else:
                 tps = None
+            row = (now(), model, ctx, prompt, comp, first_ms, total_ms, load_ms, pe_ms, ev_ms, round(tps, 2) if tps else None, tool_calls)
             self.db.x("INSERT INTO turns(session_id,created,model,ctx,prompt_tokens,completion_tokens,first_token_ms,total_ms,load_ms,prompt_eval_ms,eval_ms,tokens_per_sec,tool_calls)"
-                      " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                      (session_id, now(), model, ctx, prompt, comp, first_ms, total_ms, load_ms, pe_ms, ev_ms, round(tps, 2) if tps else None, tool_calls))
+                      " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (session_id, *row))
+            loc = usagefiles.where(self.db, session_id)
+            if loc:                                                              # and into the conversation's own folder (.zeus), so a lost database does not lose it
+                usagefiles.append(loc, dict(zip(usagefiles.COLUMNS, row)))
         except Exception:                                                  # noqa: BLE001
             log.exception("could not record the usage of a model call")
 
@@ -81,10 +85,14 @@ class UsageLog:
         rows = self.db.q(
             "SELECT s.id, s.title, s.model, s.created, s.updated, s.input_tokens, s.output_tokens, p.name AS project, p.path AS project_path,"
             " (SELECT COUNT(*) FROM turns t WHERE t.session_id=s.id) AS turns FROM sessions s JOIN projects p ON p.id=s.project_id ORDER BY s.updated DESC LIMIT ?", (limit,))
+        by = {}
+        for m in self.db.q("SELECT session_id, model, COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS input, COALESCE(SUM(completion_tokens),0) AS output FROM turns GROUP BY session_id, model"):
+            by.setdefault(m["session_id"], []).append({"model": m["model"], "calls": m["calls"], "input": m["input"], "output": m["output"]})
         for r in rows:
             r["has_folder"] = r.pop("project_path") != scratch
             if not r["has_folder"]:
                 r["project"] = None
+            r["models"] = sorted(by.get(r["id"], []), key=lambda m: -m["calls"])                  # the models that really generated this conversation (it may have changed models)
         tot = self.db.one("SELECT COALESCE(SUM(input_tokens),0) i, COALESCE(SUM(output_tokens),0) o, COUNT(*) n FROM sessions")
         return {"sessions": rows, "totals": {"input_tokens": tot["i"], "output_tokens": tot["o"], "sessions": tot["n"]},
                 "version": f"{tot['n']}:{tot['i']}:{tot['o']}:{rows[0]['updated'] if rows else 0}"}
@@ -106,5 +114,7 @@ class UsageLog:
                    "total_ms": {"avg": avg(totals), "median": median(totals) if totals else None, "p95": _pct(totals, 0.95), "max": max(totals) if totals else None},
                    "tokens_per_sec": {"avg": avg(speeds), "max": max(speeds) if speeds else None},
                    "partial": (s["input_tokens"] + s["output_tokens"]) > (agg["i"] + agg["o"])}              # tokens counted before per-call details were kept
-        return {"session": s, "summary": summary, "turns": rows, "truncated": agg["n"] > len(rows),
+        models = sorted(({"model": m["model"], "calls": m["calls"], "input": m["input"], "output": m["output"]} for m in self.db.q(
+            "SELECT model, COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS input, COALESCE(SUM(completion_tokens),0) AS output FROM turns WHERE session_id=? GROUP BY model", (sid,))), key=lambda m: -m["calls"])
+        return {"session": s, "summary": summary, "models": models, "turns": rows, "truncated": agg["n"] > len(rows),
                 "version": f"{agg['n']}:{agg['last'] or 0}:{s['updated']}:{s['input_tokens']}:{s['output_tokens']}"}

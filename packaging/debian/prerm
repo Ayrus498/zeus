@@ -1,5 +1,5 @@
 #!/bin/sh
-# Before Zeus-Agent is removed: stop it, and remove what it keeps in every user's home folder (settings, history, logs, window data).
+# Before Zeus-Agent is removed: stop it, and remove what it keeps in every user's home folder (the whole of ~/.zeus: settings, skills, notes, chats with no folder; the database and logs; window data). A project's own .zeus folder is never touched.
 #   apt remove zeus  -> all of that (Ollama and its models are never touched)
 # Upgrades and reinstalls (prerm upgrade) leave everything alone. A user can keep their data by creating ~/.zeus/keep-data.
 set -e

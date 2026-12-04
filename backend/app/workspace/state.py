@@ -9,7 +9,7 @@ can do the same. The file is plain JSON so it can be read or edited by hand:
      "project": {"path": "/home/me/app", "name": "app"},
      "session": {"uid": "3f2c...", "id": 12, "title": "Add a login page"}}
 
-It is a pointer, not a copy: the conversation itself stays in the database and in <project>/.zeus/sessions/. It is treated as
+It is a pointer, not a copy: the conversation itself stays in the database (an index) and in its folder's `.zeus` (workspace/layout.py). It is treated as
 untrusted input when read back (types and sizes are checked, the project must still be an existing folder).
 """
 from __future__ import annotations

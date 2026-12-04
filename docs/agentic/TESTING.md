@@ -1,7 +1,14 @@
+---
+title: "Testing"
+aliases: ["TESTING"]
+tags: [zeus, zeus/process]
+updated: 2026-12-04
+---
+
 # Testing
 
 Owners: **A7 QA Engineer** (suites, reports, defects) and **A9 Model Evaluator** (real-model behaviour). The orchestrator uses this
-document to decide whether gates G3 to G5 in [ORCHESTRATION.md](ORCHESTRATION.md#3-gates) have passed.
+document to decide whether gates G3 to G5 in [Agent orchestration](ORCHESTRATION.md#3-gates) have passed.
 
 ## 1. Principles
 
@@ -32,17 +39,17 @@ flowchart BT
 | Model behaviour | what real local models do with the agent's prompts and tools | `scripts/manual/real_model_demo.py`, §8 |
 | Package | what is inside the `.deb`, and what its install/removal scripts do (run for real with stand-ins for getent/runuser and real processes: `test_maintainer_scripts.py`, `test_cleanup.py`) | `dpkg-deb` checks in §9 |
 
-## 3. Suites and counts (as of 2026-11-25)
+## 3. Suites and counts (as of 2026-11-30)
 
 | Suite | Command | Count |
 |---|---|---|
-| Backend (pytest) | `cd backend && .venv/bin/python -m pytest -q` | **615** in 31 files |
-| Frontend (vitest) | `cd frontend && npx vitest run` | **64** in 5 files |
+| Backend (pytest) | `cd backend && .venv/bin/python -m pytest -q` | **808** in 52 files |
+| Frontend (vitest) | `cd frontend && npx vitest run` | **189** in 21 files |
 | Shell (cargo) | `cd src-tauri && cargo test --lib` | **1** |
 | Frontend types | `cd frontend && npx tsc --noEmit` | must report nothing |
 | Frontend build | `cd frontend && npx vite build` | must succeed |
 
-Backend tests live in `backend/tests/<package>/`, mirroring `backend/app` (`packaging/` holds the install-script and version tests); shared helpers stay at the top (`conftest.py`, `paths.py`, `fixtures/`). `test_architecture.py` checks the layering rules of [STRUCTURE.md](../STRUCTURE.md), that every router is mounted and that tests sit in the right folder; `modelconnectors/test_connector_contract.py` checks that the connector keeps the contract.
+Backend tests live in `backend/tests/<package>/`, mirroring `backend/app` (`packaging/` holds the install-script and version tests); shared helpers stay at the top (`conftest.py`, `paths.py`, `fixtures/`). `test_architecture.py` checks the layering rules of [Project structure](../STRUCTURE.md), that every router is mounted and that tests sit in the right folder; `modelconnectors/test_connector_contract.py` checks that the connector keeps the contract.
 
 Backend files: `test_convert` 38, `test_cli` 34, `test_auto_router` 28, `test_mission` 24, `test_permissions` 23, `test_rescue` 20,
 `test_models_library` 20, `test_tools` 18, `test_library` 10, `test_api` 16, `test_agent` 14, `test_zeusdir` 11, `test_modelprefs` 11, `test_model_details` 8,
@@ -106,6 +113,14 @@ Run when a change affects prompts, tools, parsing or the agent loop.
 * **Record** the model, the prompt, what it did and the pass rate over at least 3 runs.
 * **Models:** the owner's installed models; `qwen3-coder:30b` completes the notes application, `qwen2.5-coder:7b` needs the fallbacks and may not converge on large tasks (see `DEVELOPMENT_STATUS.md`).
 * **Rule:** a prompt change needs a failing case before and a passing case after.
+
+### 8.0 The sandbox (FR-21)
+
+`backend/tests/toolchain/test_sandbox.py` runs real commands in the real sandbox (they skip where bubblewrap cannot run) with the project under `~/.cache`, not `/tmp`, so that `..` is a real folder outside the project. `tests/conftest.py` shows the test interpreter to the sandbox read-only (`ZEUS_SANDBOX_RO`) and, where bubblewrap cannot start at all, sets `ZEUS_SANDBOX=off` for the session so the rest of the suite still runs; the e2e harness does the same for its backend. `scripts/bench/sandbox_overhead.py` measures the cost per command.
+
+### 8.1 The Orchestrator benchmark (FR-19)
+
+`make bench-orchestrator MODELS=… SPECS=… RUNS=3` runs five small specs through the Orchestrator on real local models and writes `docs/benchmark/results-<date>.md` and one JSON record per run (see [Orchestrator benchmark (FR-19)](../benchmark/README.md)). Its own checks (caps, auto-approver, scorer, report, isolation, the hidden tests against reference solutions) are in `backend/tests/bench/` and run with the normal suite; the real-model runs are marked `bench` and stay out of it (`pytest -m bench`). It gates every later autonomy change: compare the new results with the last ones within the recorded tolerance.
 
 ## 9. Package checks (release only)
 

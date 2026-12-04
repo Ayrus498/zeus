@@ -65,8 +65,19 @@ class Stack:
         self.user_home.mkdir(parents=True, exist_ok=True)
         self.env = dict(os.environ, HOME=str(self.user_home), ZEUS_HOME=str(self.home), ZEUS_DATA_DIR=str(self.data), ZEUS_PORT=str(self.api_port),
                         ZEUS_OLLAMA_URL=f"http://127.0.0.1:{self.ollama_port}", PYTHONUNBUFFERED="1", NO_COLOR="")
+        py = Path(backend_python())                                  # the sandbox of the Orchestrator's commands shows only the project and the system: it is told to show the interpreter the fake project's tests use
+        self.env["ZEUS_SANDBOX_RO"] = os.pathsep.join(sorted({str(py.parent.parent), str(py.resolve().parent.parent), sys.base_prefix}))
         self.ollama_log = self.tmp / "ollama-requests.jsonl"
         self.env["FAKE_OLLAMA_LOG"] = str(self.ollama_log)
+        # Launch opens the system browser and a terminal window: stand-ins that only write what they were asked to open, so it can be tested without a desktop
+        self.desktop_log = self.tmp / "desktop-opened.log"
+        fake = self.tmp / "fakebin"
+        fake.mkdir(exist_ok=True)
+        for name in ("xdg-open", "x-terminal-emulator"):
+            (fake / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{self.desktop_log}"\n')
+            (fake / name).chmod(0o755)
+        self.env["PATH"] = f"{fake}:{self.env.get('PATH', '')}"
+        self.env.pop("TERMINAL", None)
         self.project: dict = {}
 
     # ------------------------------------------------------------------ lifecycle

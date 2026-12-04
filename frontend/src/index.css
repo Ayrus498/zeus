@@ -41,3 +41,8 @@ body { background: var(--color-background); color: var(--color-foreground); font
 @keyframes zeus-indeterminate { 0% { left: -35%; } 100% { left: 100%; } }
 .zeus-indeterminate { animation: zeus-indeterminate 1.2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .zeus-indeterminate { animation: none; left: 0; width: 100%; opacity: .5; } }
+
+/* The Orchestrator's "an agent is working" bar: a bar that slides across, since the time a stage takes is not known. */
+@keyframes orch-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+.orch-indeterminate > span { animation: orch-slide 1.3s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .orch-indeterminate > span { animation: none; width: 100%; opacity: 0.4; } }

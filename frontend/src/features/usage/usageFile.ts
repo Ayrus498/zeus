@@ -1,3 +1,4 @@
+import { modelsOf } from "./format";
 import type { UsageSessionData, UsageSessions, UsageStat, UsageSummary, UsageTurn } from "../../services/types";
 
 /** The usage export: one JSON document with every model call of the chosen conversations (backend/app/agents/usagelog.py `export`). The window's Import loads it again to
@@ -65,7 +66,7 @@ export function summarize(turns: FileTurn[], s: Pick<FileSession, "input_tokens"
 /** The picker and the "all conversations" page, drawn from the file. */
 export function toList(file: UsageFile): UsageSessions {
   const sessions = [...file.sessions].sort((a, b) => b.updated - a.updated).map((s) => ({ id: s.id, title: s.title, model: s.model, created: s.created, updated: s.updated,
-    input_tokens: s.input_tokens, output_tokens: s.output_tokens, project: s.project, has_folder: s.has_folder, turns: s.turns.length }));
+    input_tokens: s.input_tokens, output_tokens: s.output_tokens, project: s.project, has_folder: s.has_folder, turns: s.turns.length, models: modelsOf(s.turns) }));
   return { version: `file:${file.exported}`, sessions, totals: { input_tokens: sessions.reduce((a, s) => a + s.input_tokens, 0), output_tokens: sessions.reduce((a, s) => a + s.output_tokens, 0), sessions: sessions.length } };
 }
 
@@ -73,7 +74,7 @@ export function toList(file: UsageFile): UsageSessions {
 export function toDetail(file: UsageFile, id: number): UsageSessionData | null {
   const s = file.sessions.find((x) => x.id === id);
   if (!s) return null;
-  return { version: `file:${file.exported}:${id}`, truncated: false, summary: summarize(s.turns, s), turns: s.turns.map((t, i) => ({ ...t, id: i + 1 })),
+  return { version: `file:${file.exported}:${id}`, truncated: false, summary: summarize(s.turns, s), models: modelsOf(s.turns), turns: s.turns.map((t, i) => ({ ...t, id: i + 1 })),
     session: { id: s.id, title: s.title, model: s.model, num_ctx: s.num_ctx, created: s.created, updated: s.updated, input_tokens: s.input_tokens, output_tokens: s.output_tokens } };
 }
 

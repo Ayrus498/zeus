@@ -334,3 +334,15 @@ def test_degenerate_documents_do_not_crash_the_parser():
     assert parse_mission_md("", "empty.md").title == "empty"
     assert parse_mission_md("\n\n   \n", "blank.md").criteria == []
     assert parse_mission_md("- [ ] just a box", "box.md").criteria == ["just a box"]
+
+
+async def test_an_automatic_fix_that_only_says_it_will_rewrite_is_sent_back_to_do_it(harness, ws_dir, db):
+    """Real failure (Orchestrator fix rounds): the model answered 'I will read the document and rewrite it' and stopped, five times, so the phase never changed."""
+    h = harness("trusted")
+    h.ctx.require_action = True
+    h.ctx.action_hint = 'Call create_file now with path "docs/x.md".'
+    s = SessionManager(db).create(h.ctx.project["id"], model="m")
+    prov = FakeProvider([{"content": "I will read docs/x.md and rewrite it completely."}, {"tool_calls": [call("create_file", path="x.md", content="new", reason="r")]}, {"content": "Done."}], [])
+    await AgentEngine(db, prov, ToolEngine()).run(h.ctx, s, "AUTOMATIC FIX")
+    assert (ws_dir / "x.md").read_text() == "new" and any(e["type"] == "notice" and "did not do it" in e["text"] for e in h.events)
+    assert "docs/x.md" in json.dumps(prov.seen[1])

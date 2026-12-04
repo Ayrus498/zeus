@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 from ...core import config
-from ...toolchain.engine import _resolve_write
+from ...toolchain.engine import _resolve_write, unified_diff
 from ...toolchain.permissions import ACTIONS, MODES, PathViolation, PermissionManager, resolve_in_workspace
 from ...toolchain.permissions import PathViolation
 from ...workspace.projects import ProjectError
@@ -122,6 +122,41 @@ def router(ctx) -> APIRouter:
         if b"\x00" in data[:4096]:
             raise HTTPException(415, "binary file")
         return {"path": path, "content": data.decode(errors="replace")}
+
+    @r.get("/api/projects/{pid}/file/diff")
+    async def file_diff(pid: int, path: str):
+        """What changed in a file, like `git diff`: the file as it is now against the version before the last change an agent made to it (recorded by Zeus-Agent), else against git's last commit, else
+        (a file nothing is known about) nothing. Answer: {"path", "diff" (unified text), "source": "agent" | "git" | "new" | "none", "note"}."""
+        proj = proj_or_404(pid)
+        try:
+            p = resolve_in_workspace(proj["path"], path)
+        except PathViolation as e:
+            raise HTTPException(403, str(e))
+        if not p.is_file():
+            raise HTTPException(404, "not a file")
+        if p.stat().st_size > config.MAX_FILE_BYTES:
+            raise HTTPException(413, "file too large")
+        data = p.read_bytes()
+        if b"\x00" in data[:4096]:
+            raise HTTPException(415, "binary file")
+        now = data.decode(errors="replace")
+        rel = str(p.relative_to(Path(proj["path"]).resolve()))
+        rows = activity.changes_of(pid, rel)
+        if rows:
+            before = rows[-1]["before"]
+            return {"path": rel, "source": "agent", "diff": unified_diff(rel, before or "", now), "note": "against the version before the last change an agent made" if before is not None else "a file an agent created"}
+        root = Path(proj["path"])
+        if (root / ".git").exists():
+            def run(*a):
+                return subprocess.run(["git", *a], cwd=root, capture_output=True, text=True, timeout=15)
+            try:
+                if run("ls-files", "--error-unmatch", "--", rel).returncode == 0:
+                    d = run("diff", "--no-color", "HEAD", "--", rel).stdout
+                    return {"path": rel, "source": "git", "diff": d, "note": "against git's last commit" if d else "the same as git's last commit"}
+                return {"path": rel, "source": "new", "diff": unified_diff(rel, "", now), "note": "a file git does not track yet"}
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return {"path": rel, "source": "none", "diff": "", "note": "no earlier version of this file is known"}
 
     @r.get("/api/projects/{pid}/git")
     async def git_status(pid: int):

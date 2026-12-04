@@ -31,6 +31,13 @@ def open_default(path: Path) -> None:
     _spawn([*_opener(), str(path)])
 
 
+def open_obsidian(uri: str) -> None:
+    """Hand an obsidian:// address to the system, which opens Obsidian (when it is installed and registered for the scheme). No other scheme is opened."""
+    if not uri.startswith("obsidian://open?path="):
+        raise ValueError("only obsidian:// addresses can be opened here")
+    _spawn([*_opener(), uri])
+
+
 def reveal(path: Path) -> None:
     """Show the item in the file manager: selected when the file manager supports it (D-Bus FileManager1), otherwise its folder is opened."""
     path = path.resolve()
@@ -110,3 +117,38 @@ def trash(path: Path) -> bool:
     else:
         os.unlink(path)
     return False
+
+
+TERMINALS = ("x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "mate-terminal", "tilix", "kitty", "alacritty", "xterm")
+
+
+def terminal_command(cwd: str, command: str, which=shutil.which, preferred: str | None = None) -> list[str] | None:
+    """The command line that opens a terminal window in `cwd` and runs `command` in it, the window staying open afterwards so the output can be read. None when no terminal is installed."""
+    script = f"cd {_quote(cwd)} && {command}; echo; read -r -p 'Finished. Press Enter to close this window. ' _"
+    for name in ([preferred] if preferred else []) + list(TERMINALS):
+        exe = name and which(name)
+        if not exe:
+            continue
+        base = os.path.basename(exe)
+        if base == "gnome-terminal":
+            return [exe, "--", "bash", "-lc", script]
+        if base in ("konsole", "kitty", "alacritty", "xterm", "tilix", "x-terminal-emulator"):
+            return [exe, "-e", "bash", "-lc", script]
+        if base in ("xfce4-terminal", "mate-terminal"):
+            return [exe, "-x", "bash", "-lc", script]
+        return [exe, "-e", "bash", "-lc", script]
+    return None
+
+
+def _quote(s: str) -> str:
+    import shlex
+    return shlex.quote(s)
+
+
+def open_terminal(cwd: str, command: str) -> str:
+    """Run `command` in a new terminal window in `cwd`. Returns the terminal's name; RuntimeError when there is none."""
+    cmd = terminal_command(cwd, command, preferred=os.environ.get("TERMINAL"))
+    if not cmd:
+        raise RuntimeError("no terminal program was found (install gnome-terminal, konsole, xfce4-terminal or xterm), or run the command yourself: " + command)
+    _spawn(cmd)
+    return os.path.basename(cmd[0])
