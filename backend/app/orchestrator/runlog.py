@@ -126,5 +126,5 @@ def report_markdown(rep: dict) -> str:
     if failing:
         lines += ["", "## Failing tests", ""]
         for n, name, tests in failing:
-            lines += [f"Stage {n} ({name}):"] + [f"- `{x}`" for x in tests]
+            lines += [f"{name}:"] + [f"- `{x}`" for x in tests]
     return "\n".join(lines) + "\n"

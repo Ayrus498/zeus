@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 
 from ...core import config
+from ...workspace import eventlog
 from ...workspace.projects import ProjectError
 from ..schemas import SessionCreate, SessionFolder, SessionPatch
 
@@ -116,6 +117,14 @@ def router(ctx) -> APIRouter:
         if not sessions.get(sid):
             raise HTTPException(404, "unknown session")
         return sessions.messages(sid)
+
+    @r.get("/api/sessions/{sid}/events")
+    async def session_events(sid: int, after: int = 0, names: str = "", limit: int = 200, tail: bool = False):
+        """The conversation's event log (docs/EVENT_LOG_DESIGN.md): events after `after`, optionally only those whose canonical name matches one of the comma-separated `names` (`tool.*` is a
+        family), at most `limit` (1 to 1000). `tail` returns the last `limit` instead of the first. `last_seq` is the newest event of the whole log, so a client knows where it stands."""
+        if not sessions.get(sid):
+            raise HTTPException(404, "unknown session")
+        return eventlog.page(ctx.event_file(sid), after, names, limit, tail, getattr(runtimes.get(sid), "log", None))
 
     @r.get("/api/executions")
     async def executions(project_id: int, session_id: int | None = None):

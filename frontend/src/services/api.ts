@@ -1,4 +1,4 @@
-import type { ChangeEntry, Execution, ModelInfo, ModelMeta, OllamaStatus, Project, Session, TreeNode, Mode, Policy, Metrics, Catalog, DownloadRow, Overview, AutoPlan, AutoPreview, MissionRow, ConvertFormats, ConvertResult, Kit, KitItem, LibraryInfo, LibraryList, LibrarySearch, AboutInfo, ResetPlan, ResetReport, MemoryInfo, ContextInfo, CompactResult, ArenaOverview, ArenaFamily, ArenaHardware, ArenaFit, SavedState, ModelLoadResult, ModelLoadState, MemoryModel, OrchActivity, OrchDocFile, OrchListing, OrchDocument, OrchPending, OrchPipeline, OrchRunDetail, OrchRunSummary, OrchStudio, OrchView, SessionWorkspace, WebProbe, UsageSessions, UsageSessionData, Unchanged } from "./types";
+import type { OrchProcess, LogPage, OrchPlan, OrchHistory, OrchRestore, ChangeEntry, Execution, ModelInfo, ModelMeta, OllamaStatus, Project, Session, TreeNode, Mode, Policy, Metrics, Catalog, DownloadRow, Overview, AutoPlan, AutoPreview, MissionRow, ConvertFormats, ConvertResult, Kit, KitItem, LibraryInfo, LibraryList, LibrarySearch, AboutInfo, ResetPlan, ResetReport, MemoryInfo, ContextInfo, CompactResult, ArenaOverview, ArenaFamily, ArenaHardware, ArenaFit, SavedState, ModelLoadResult, ModelLoadState, MemoryModel, MemoryTarget, DeployView, DebugView, ConsolePage, LaunchResult, LaunchView, SkillDraft, SkillPreview, OrchActivity, OrchDocFile, OrchListing, OrchDocument, OrchPending, OrchPipeline, OrchRunDetail, OrchRunSummary, OrchStudio, OrchView, SessionWorkspace, WebProbe, UsageSessions, UsageSessionData, Unchanged } from "./types";
 
 export const API = (import.meta.env.VITE_ZEUS_API as string | undefined) ?? "http://127.0.0.1:8765";
 export const WS = API.replace(/^http/, "ws");
@@ -36,17 +36,36 @@ export function orchApi(pl: string) {
     setup: (pid: number, b: { request?: string; models?: Record<string, string>; test_command?: string; auto_proceed?: boolean }) => req<OrchView>(`/api/orchestrator/${pid}/setup` + pq(), "PUT", b),
     doc: (pid: number, n: number) => req<OrchDocument>(`/api/orchestrator/${pid}/docs/${n}` + pq()),
     saveDoc: (pid: number, n: number, text: string) => req<OrchView>(`/api/orchestrator/${pid}/docs/${n}` + pq(), "PUT", { text }),
+    console: (pid: number, o: { stage?: number; after?: number; before?: number; limit?: number } = {}) => req<ConsolePage>(`/api/orchestrator/${pid}/console` + pq({ ...o })),
+    stop: (pid: number) => req<OrchView>(`/api/orchestrator/${pid}/stop` + pq(), "POST", {}),
     run: (pid: number, n: number, feedback = "") => req<{ session_id: number; stage: number }>(`/api/orchestrator/${pid}/stages/${n}/run` + pq(), "POST", { feedback }),
     approve: (pid: number, n: number) => req<OrchView>(`/api/orchestrator/${pid}/stages/${n}/approve` + pq(), "POST", {}),
     reset: (pid: number, n: number) => req<OrchView>(`/api/orchestrator/${pid}/stages/${n}/reset` + pq(), "POST", {}),
     change: (pid: number, text: string, from_stage?: number) => req<OrchView>(`/api/orchestrator/${pid}/change` + pq(), "POST", { text, from_stage }),
     runs: (pid: number) => req<{ current: string | null; runs: OrchRunSummary[] }>(`/api/orchestrator/${pid}/runs` + pq()),
     runDetail: (pid: number, rid: string) => req<OrchRunDetail>(`/api/orchestrator/${pid}/runs/${rid}` + pq()),
+    launchView: (pid: number) => req<LaunchView>(`/api/orchestrator/${pid}/launch` + pq()),
+    launch: (pid: number) => req<LaunchResult>(`/api/orchestrator/${pid}/launch` + pq(), "POST", {}),
+    launchStop: (pid: number) => req<LaunchView & { stopped: boolean }>(`/api/orchestrator/${pid}/launch` + pq(), "DELETE"),
+    launchSet: (pid: number, b: { kind?: string | null; command?: string | null; port?: number | null; reset?: boolean }) => req<LaunchView>(`/api/orchestrator/${pid}/launch` + pq(), "PUT", b),
+    prompt: (pid: number, text: string, stage?: number | null, intent?: string) => req<{ intent: "request" | "feedback" | "change" | "debug"; via: string; pipeline: string; stage?: number }>(`/api/orchestrator/${pid}/prompt` + pq(), "POST", { text, stage: stage ?? null, intent: intent ?? null }),
+    obsidian: (pid: number, file?: string | null) => req<{ ok: boolean; uri: string; vault: string }>(`/api/orchestrator/${pid}/obsidian` + pq(), "POST", { file: file ?? null }),
+    debugView: (pid: number) => req<DebugView>(`/api/orchestrator/${pid}/debug` + pq()),
+    debugSend: (pid: number, text: string) => req<{ id: string; session_id: number }>(`/api/orchestrator/${pid}/debug` + pq(), "POST", { text }),
+    deployView: (pid: number) => req<DeployView>(`/api/orchestrator/${pid}/deploy` + pq()),
+    deployPrepare: (pid: number) => req<{ session_id: number; stage: number }>(`/api/orchestrator/${pid}/deploy/prepare` + pq(), "POST", {}),
+    deploySet: (pid: number, command: string) => req<DeployView>(`/api/orchestrator/${pid}/deploy` + pq(), "PUT", { command }),
+    deployRun: (pid: number) => req<{ ok: boolean; terminal: string; command: string }>(`/api/orchestrator/${pid}/deploy/run` + pq(), "POST", {}),
+    events: (pid: number, o: { names?: string; after?: number; limit?: number; tail?: boolean } = {}) => req<LogPage>(`/api/orchestrator/${pid}/events` + pq({ names: o.names, after: o.after ? String(o.after) : undefined, limit: o.limit ? String(o.limit) : undefined, tail: o.tail ? "true" : undefined })),
+    process: (pid: number) => req<OrchProcess>(`/api/orchestrator/${pid}/process` + pq()),
+    plan: (pid: number) => req<OrchPlan>(`/api/orchestrator/${pid}/plan` + pq()),
+    history: (pid: number) => req<OrchHistory>(`/api/orchestrator/${pid}/history` + pq()),
+    restore: (pid: number, mark: number) => req<OrchRestore>(`/api/orchestrator/${pid}/history/${mark}/restore` + pq(), "POST", {}),
     exportReport: (pid: number, rid: string) => req<{ ok: boolean; path: string }>(`/api/orchestrator/${pid}/runs/${rid}/report/export` + pq(), "POST", {}),
   };
 }
 
-export interface Settings { home: string; ollama_url: string; default_model: string | null; default_num_ctx: number }
+export interface Settings { home: string; ollama_url: string; default_model: string | null; default_num_ctx: number; sandbox?: "bwrap" | "off" }
 export interface PermInfo { mode: Mode; custom: Record<string, Policy>; policy: Record<string, Policy> }
 
 export const api = {
@@ -60,8 +79,15 @@ export const api = {
   convertFormats: () => req<ConvertFormats>("/api/convert/formats"),
   convertFile,
   kit: (project_id?: number | null) => req<Kit>("/api/kit" + (project_id != null ? q({ project_id }) : "")),
-  saveKit: (kind: "agent" | "skill", b: { scope: "project" | "user"; project_id: number | null; name: string; description: string; instructions: string; model?: string | null; tools?: string[] }) =>
+  saveKit: (kind: "agent" | "skill", b: { scope: "project" | "user"; project_id: number | null; name: string; description: string; instructions: string; model?: string | null; tools?: string[]; overwrite?: boolean; triggers?: string[]; tags?: string[]; applies_to?: string[] }) =>
     req<KitItem>(kind === "agent" ? "/api/agents" : "/api/skills", "POST", b),
+  skillSettings: (auto_skills: boolean) => req<{ auto_skills: boolean }>("/api/kit/settings", "PUT", { auto_skills }),
+  learningSettings: (learning: boolean) => req<{ learning: boolean }>("/api/kit/settings", "PUT", { learning }),
+  skillPreview: (prompt: string, project_id?: number | null) => req<SkillPreview>("/api/skills/preview" + q({ prompt, project_id: project_id ?? undefined })),
+  generateSkill: (b: { description?: string; project_id?: number | null; session_id?: number | null; model?: string | null }) =>
+    req<{ draft: SkillDraft; warnings: string[]; model: string; raw: string }>("/api/skills/generate", "POST", b),
+  memoryTargets: () => req<Record<"user" | "notes", MemoryTarget>>("/api/memory"),
+  putMemoryTarget: (target: "user" | "notes", b: { text?: string; note?: string }) => req<MemoryTarget>(`/api/memory/${target}`, "PUT", b),
   deleteKit: (kind: "agent" | "skill", scope: string, slug: string, project_id?: number | null) =>
     req<{ ok: boolean }>(`/api/${kind}s/${scope}/${slug}` + (project_id != null ? q({ project_id }) : ""), "DELETE"),
   convertInstall: () => req<ConvertFormats>("/api/convert/install", "POST"),
@@ -90,14 +116,13 @@ export const api = {
   usageSession: (id: number, since?: string) => req<UsageSessionData | Unchanged>(`/api/usage/sessions/${id}` + q({ since })),
   browserProbe: (url: string) => req<WebProbe>("/api/browser/probe" + q({ url })),
   browserOpenExternal: (url: string) => req<{ ok: boolean }>("/api/browser/open-external", "POST", { url }),
-  orchWorkspace: () => req<OrchListing>("/api/orchestrator/workspace"),
-  orchAddWorkspace: (path: string) => req<OrchListing>("/api/orchestrator/workspace", "PUT", { path }),
-  orchRemoveWorkspace: (path: string) => req<OrchListing>("/api/orchestrator/workspace" + q({ path }), "DELETE"),
-  orchAddProject: (b: { name?: string; path?: string; workspace?: string }) => req<OrchListing & { project: Project }>("/api/orchestrator/projects", "POST", b),
+  orchListing: () => req<OrchListing>("/api/orchestrator/projects"),                                                             // the Orchestrator projects and the normal projects that could join
+  orchAddProject: (b: { name?: string; path?: string; parent?: string }) => req<OrchListing & { project: Project }>("/api/orchestrator/projects", "POST", b),
   orchAdopt: (pid: number) => req<OrchListing>(`/api/orchestrator/projects/${pid}/adopt`, "POST", {}),
+  orchDeleteProject: (pid: number, deleteFiles: boolean) => req<OrchListing>(`/api/orchestrator/projects/${pid}` + (deleteFiles ? "?delete_files=true" : ""), "DELETE"),
+  orchApproveMerge: (pid: number, pipeline: string) => req<{ merge: import("./types").OrchMerge }>(`/api/orchestrator/${pid}/merge/approve?pipeline=${encodeURIComponent(pipeline)}`, "POST", {}),
   orchRelease: (pid: number) => req<OrchListing>(`/api/orchestrator/projects/${pid}/release`, "POST", {}),
   orchPending: () => req<OrchPending>("/api/orchestrator/pending"),
-  orchCreatePipeline: (pid: number, name: string) => req<{ pipeline: OrchPipeline; pipelines: OrchPipeline[] }>(`/api/orchestrator/${pid}/pipelines`, "POST", { name }),
   orchDeletePipeline: (pid: number, plid: string) => req<{ pipelines: OrchPipeline[] }>(`/api/orchestrator/${pid}/pipelines/${plid}`, "DELETE"),
   orchStudio: () => req<OrchStudio>("/api/orchestrator/studio"),
   orchActivity: (o: { creations?: boolean; project?: number; pipeline?: string; limit?: number } = {}) =>
@@ -133,6 +158,7 @@ export const api = {
   saveFile: (pid: number, b: { path: string; content: string; session_id?: number | null; overwrite?: boolean }) => req<{ ok: boolean; path: string; bytes: number; overwritten: boolean }>(`/api/projects/${pid}/files`, "POST", b),
   tree: (id: number, rel = "") => req<TreeNode[]>(`/api/projects/${id}/tree` + q({ rel })),
   file: (id: number, path: string) => req<{ content: string }>(`/api/projects/${id}/file` + q({ path })),
+  fileDiff: (id: number, path: string) => req<{ path: string; diff: string; source: "agent" | "git" | "new" | "none"; note: string }>(`/api/projects/${id}/file/diff` + q({ path })),
   changes: (id: number) => req<ChangeEntry[]>(`/api/projects/${id}/changes`),
   changeDiff: (id: number, path: string) => req<{ before: string; after: string; status: string }>(`/api/projects/${id}/changes/diff` + q({ path })),
   getPerms: (id: number) => req<PermInfo>(`/api/projects/${id}/permissions`),

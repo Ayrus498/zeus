@@ -1,3 +1,10 @@
+---
+title: "Zeus-Agent: architecture, performance and build consolidation plan"
+aliases: ["OPTIMIZATION_PLAN"]
+tags: [zeus, zeus/history]
+updated: 2026-12-04
+---
+
 # Zeus-Agent: architecture, performance and build consolidation plan
 
 Status: proposal. Nothing here is implemented yet. Each phase is independent and ends green on the full test suite (`backend` pytest, `frontend` vitest + typecheck, `scripts/e2e`).

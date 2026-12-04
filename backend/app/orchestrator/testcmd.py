@@ -106,4 +106,40 @@ def explain_missing(root: Path) -> str:
     tests = [str(p.relative_to(root)) for p in js_test_files(root)][:3]
     seen = tests and f" Test files exist ({', '.join(tests)}{', ...' if len(js_test_files(root)) > 3 else ''}) but no runner (mocha, jest or vitest) is installed or listed in a package.json."
     return ("No way to run the tests was found: no package.json with a \"test\" script, go.mod, Cargo.toml or Python tests." + (seen or "")
-            + " Fix: set the test command in Settings (for example `cd src && npx mocha ../tests`), or run stage 6 again so the tester adds a test script and installs the runner.")
+            + " Fix: set the test command in Settings (for example `cd src && npx mocha ../tests`), or run Testing again so the tester adds a test script and installs the runner.")
+
+
+DEPLOY_START = re.compile(r"^(?:cd\s+[\w./-]+\s*&&\s*)?(?:docker|docker-compose|podman|make|npm|npx|yarn|pnpm|bash|sh|\./[\w./-]+\.sh)\b")
+
+
+def deploy_command(root: Path, doc: str | None) -> str | None:
+    """How the project is deployed: the line `Deploy: \`<command>\`` of the deployment document when it starts with a deployment tool, else what the files say (a compose file, a deploy script,
+    a `deploy` target in a Makefile or script in package.json). None when there is nothing."""
+    for m in re.finditer(r"(?im)^\s*[-*]?\s*(?:\*\*)?deploy(?:ment command)?(?:\*\*)?\s*:?\s*`([^`\n]{3,200})`", doc or ""):
+        cmd = m.group(1).strip()
+        if DEPLOY_START.match(cmd):
+            return cmd
+    for d in _walk(root, 1):
+        for name in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"):
+            if (d / name).is_file():
+                return f"{_cd(root, d)}docker compose up -d --build"
+        if (d / "deploy.sh").is_file():
+            return f"{_cd(root, d)}bash deploy.sh"
+        mk = d / "Makefile"
+        if mk.is_file() and re.search(r"^deploy\s*:", mk.read_text(errors="replace")[:20000], re.M):
+            return f"{_cd(root, d)}make deploy"
+        scripts = (_package(d) or {}).get("scripts") or {}
+        if isinstance(scripts, dict) and isinstance(scripts.get("deploy"), str) and scripts["deploy"].strip():
+            return f"{_cd(root, d)}npm run deploy"
+    return None
+
+
+def deploy_files(root: Path) -> list[str]:
+    """The deployment files present (relative paths): what Prepare deployment should have made."""
+    names = ("Dockerfile", ".dockerignore", "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", ".env.example", "deploy.sh")
+    out = []
+    for d in _walk(root, 1):
+        for n in names:
+            if (d / n).is_file():
+                out.append(str((d / n).relative_to(root)))
+    return out

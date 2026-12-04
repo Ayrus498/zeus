@@ -2,10 +2,10 @@ import { create } from "zustand";
 import { api, type PermInfo, type Settings } from "../services/api";
 import { Socket } from "../services/socket";
 import type {
-  ChangeEntry, ContextInfo, Mode, ModelInfo, ModelMeta, OllamaStatus, PermissionRequest, Policy, Project, Session, TimelineItem, Usage, Overview, Toast, Attachment, MissionState, ModelLoadView, MemoryModel, SessionWorkspace, SettingsView, KitItem,
+  ChangeEntry, ContextInfo, Mode, ModelInfo, ModelMeta, OllamaStatus, PermissionRequest, TodoItem, Policy, Project, Session, TimelineItem, Usage, Overview, Toast, Attachment, MissionState, ModelLoadView, MemoryModel, SessionWorkspace, SettingsView, KitItem,
 } from "../services/types";
 
-export type RightTab = "files" | "changes" | "terminal" | "usage" | "browser";          // "browser": features/tools/browser
+export type RightTab = "files" | "changes" | "terminal" | "usage" | "browser" | "skills";          // "browser": features/tools/browser
 export interface OpenFile { path: string; mode: "file" | "diff" }
 
 interface State {
@@ -25,12 +25,14 @@ interface State {
   toast(text: string, level?: Toast["level"]): void; dismissToast(id: number): void;
   init(): Promise<void>; refreshOllama(): Promise<void>; refreshModels(): Promise<void>;
   setMemoryOpen(o: boolean): void; setResetOpen(o: boolean): void; refreshContext(): Promise<ContextInfo | null>; addLocal(item: Extract<TimelineItem, { kind: "local" }>): void; clearTimeline(): void; openModels(target?: string | null): void;
+  /** The skills the engine chose for the last request in this conversation (the Skills tab shows them). */
+  usedSkills: { slug: string; name: string; scope: string; why: string[] }[];
   kitOpen: "agent" | "skill" | null; setKitOpen(k: "agent" | "skill" | null): void; skills: KitItem[]; refreshSkills(): Promise<void>;
   chatSetup: { projectId: number | null } | null; setChatSetup(v: { projectId: number | null } | null): void;      // projectId null = the default folder (the home folder)
   startChat(o: { projectId: number | null; agent?: string | null; model: string | null; num_ctx: number }): Promise<void>;
   projectsReady: boolean; view: "welcome" | "chat" | "orchestrator"; setView(v: "welcome" | "chat" | "orchestrator"): void;
-  /** The Orchestrator's workspace folder (null until chosen): normal projects below it can become Orchestrator projects. */
-  orchWorkspaces: string[]; refreshOrchWorkspace(): Promise<void>; adoptProject(id: number): Promise<void>;
+  /** A normal project becomes an Orchestrator project (it leaves the normal list). */
+  adoptProject(id: number): Promise<void>;
   selectProject(id: number): Promise<void>; addProjectFromPicker(): Promise<void>; addProjectPath(p: string): Promise<void>;
   createProject(parent: string, name: string): Promise<void>; removeProject(id: number): Promise<void>;
   newSession(): Promise<void>; selectSession(id: number): Promise<void>; renameSession(id: number, t: string): Promise<void>; deleteSession(id: number): Promise<void>;
@@ -170,8 +172,20 @@ export const useApp = create<State>((set, get) => {
       case "compaction":
         set((st) => ({ timeline: [...st.timeline, { kind: "local", title: "Conversation summarised", tone: "ok", body: `The older ${ev.covers} messages were folded into a summary so the conversation keeps fitting the context window (about ${ev.tokens_before.toLocaleString()} → ${ev.tokens_after.toLocaleString()} tokens). The full transcript is kept.\n\n${ev.summary}`, actions: [{ label: "Show context", cmd: "/context" }] }] }));
         void get().refreshContext(); break;
-      case "memory_saved": get().notify(`${ev.added ? "Saved to" : "Already in"} project memory: ${ev.note}`); break;
+      case "todo_updated": set((s) => { const t = [...s.timeline]; const at = t.map((x) => x.kind).lastIndexOf("plan"); const run = t.map((x) => x.kind === "user").lastIndexOf(true); const item = { kind: "plan" as const, todos: ev.todos as TodoItem[] };
+        if (at > run && at >= 0) t[at] = item; else t.push(item); return { timeline: t }; }); break;
+      case "subagent": set((s) => { const t = [...s.timeline]; const at = t.map((x, i) => (x.kind === "subagent" && x.index === ev.index && x.status === "started" ? i : -1)).filter((i) => i >= 0).pop();
+        const item = { kind: "subagent" as const, index: ev.index, status: ev.status, goal: ev.goal ?? (at !== undefined ? (t[at] as { goal: string }).goal : ""), role: ev.role ?? (at !== undefined ? (t[at] as { role: string }).role : ""), summary: ev.summary };
+        if (ev.status !== "started" && at !== undefined) t[at] = item; else t.push(item); return { timeline: t }; }); break;
+      case "memory_saved": if (ev.learned) break; get().notify(`${ev.added ? "Saved to" : "Already in"} project memory: ${ev.note}`); break;
       case "error": get().notify(ev.message, "error"); break;
+      case "skills_used": {                                                  // the engine chose skills for this request
+        const list = ev.skills as { slug: string; name: string; scope: string; why: string[] }[];
+        set({ usedSkills: list });
+        get().notify(`Using ${list.length === 1 ? "the skill" : "the skills"} ${list.map((x) => `${x.name} (${x.why.slice(0, 2).join(", ")})`).join("; ")}.`);
+        break;
+      }
+      case "skill_saved": if (!ev.learned) get().toast(ev.patched ? `Improved the skill "${ev.name}".` : `Saved the skill "${ev.name}". It is used for requests that match it.`, "success"); void get().refreshSkills(); break;
       case "notice": get().notify(ev.text, ev.level === "error" ? "error" : "info"); break;
       case "run_end":
         set((s) => ({ running: false, modelState: "idle", pending: [], timeline: s.timeline.map((i) => (i.kind === "assistant" && i.streaming ? { ...i, streaming: false } : i)) }));
@@ -186,7 +200,7 @@ export const useApp = create<State>((set, get) => {
   async function loadSession(sess: Session | null) {
     sock?.close(); sock = null; tokenBuf.text = ""; if (tokenTimer) { clearTimeout(tokenTimer); tokenTimer = null; }
     loadSeq++;                                                                              // another conversation: whatever was loading is not what this one shows
-    set({ session: sess, timeline: [], pending: [], running: false, usage: null, modelState: "idle", activeModel: sess?.last_model ?? null, modelLoad: null, workspace: null });
+    set({ session: sess, timeline: [], pending: [], running: false, usage: null, modelState: "idle", activeModel: sess?.last_model ?? null, modelLoad: null, workspace: null, usedSkills: [] });
     if (!sess) return;
     const msgs = await api.messages(sess.id);
     const tl = timelineFromMessages(msgs);
@@ -214,10 +228,10 @@ export const useApp = create<State>((set, get) => {
 
   return {
     backendUp: false, error: null, modelLoad: null, loaded: null, workspace: null, ollama: null, settings: null, models: [], modelMeta: null, memoryOpen: false, resetOpen: false, pendingModel: null, ctxInfo: null, modelsTarget: null,
-    kitOpen: null, setKitOpen: (kitOpen) => set({ kitOpen }), skills: [],
+    usedSkills: [], kitOpen: null, setKitOpen: (kitOpen) => set({ kitOpen }), skills: [],
     async refreshSkills() { try { set({ skills: (await api.kit(get().project?.id ?? null)).skills }); } catch { set({ skills: [] }); } },
     chatSetup: null, setChatSetup: (chatSetup) => set({ chatSetup }),
-    orchWorkspaces: [], projectsReady: false, view: "welcome", setView: (view) => set({ view }),
+    projectsReady: false, view: "welcome", setView: (view) => set({ view }),
     projects: [], project: null, sessions: [], session: null, allSessions: {}, perms: null,
     timeline: [], running: false, modelState: "idle", activeModel: null, pending: [], usage: null,
     changes: [], treeVersion: 0, openFile: null, rightTab: "files", settingsOpen: false, settingsView: "endpoint", modelsOpen: false,
@@ -285,14 +299,12 @@ export const useApp = create<State>((set, get) => {
       const settings = await api.settings(); set({ settings });
       await Promise.all([get().refreshOllama(), get().refreshModels()]);
       const projects = await api.projects(); set({ projects, projectsReady: true });
-      void get().refreshOrchWorkspace();          // the start page lists them; nothing is opened until you choose
       setInterval(() => void get().refreshOllama(), 10000);
     },
-    async refreshOrchWorkspace() { try { set({ orchWorkspaces: (await api.orchWorkspace()).workspaces }); } catch { /* the button just stays hidden */ } },
-    async adoptProject(id) {                                                                // a normal project below the workspace becomes an Orchestrator project and leaves this list
+    async adoptProject(id) {                                                                // a normal project becomes an Orchestrator project and leaves this list
       try {
         await api.orchAdopt(id);
-        const [projects] = await Promise.all([api.projects(), get().refreshOrchWorkspace()]);
+        const projects = await api.projects();
         set((s) => ({ projects, ...(s.project?.id === id ? { project: null, session: null, sessions: [], timeline: [], view: "welcome" as const } : {}) }));
         get().toast("Moved to the Orchestrator. Open it there from the Orchestrator's project list.", "success");
       } catch (e) { get().toast(String(e instanceof Error ? e.message : e), "error"); }

@@ -1,0 +1,1 @@
+{"id": "cli-wordstat", "title": "A word-frequency command-line tool", "kind": "python", "template": "template", "hidden": "hidden", "hidden_dest": "hidden_tests", "required_files": ["src/wordstat.py"], "requirements": ["pytest"], "lint": true, "typecheck": true, "min_passed": 6, "test_command": "python3 -m pytest -q"}

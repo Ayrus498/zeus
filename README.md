@@ -7,6 +7,9 @@
   <a href="https://github.com/Ayrus498/zeus/releases/latest"><b>⬇️ Download (.deb)</b></a> ·
   <a href="RELEASE_NOTES.md">Release notes</a> ·
   <a href="DEVELOPMENT_STATUS.md">Status</a> ·
+  <a href="docs/guide/README.md">Guide</a> ·
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="docs/STRUCTURE.md">Structure</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="docs/COMMANDS.md">Terminal commands</a> ·
   <a href="docs/agentic/README.md">Agentic development docs</a>
@@ -60,6 +63,10 @@ More screens and every command: [docs/COMMANDS.md](docs/COMMANDS.md).
 - **Native desktop app** (Tauri 2) with a Claude-Code-Desktop-inspired UI: projects sidebar, chat timeline, Monaco file/diff viewer, terminal panel.
 - **Any local Ollama model**: models are discovered dynamically (nothing hard-coded); choose context size (8K / 16K / 32K / 64K / model max) with a memory warning.
 - **Tool-using agent**: `list_files`, `read_file`, `search_files`, `create_file`, `edit_file`, `delete_file`, `run_command`, `git_status`, `git_diff`. Works with native tool calls and falls back to parsing JSON / `<function=...>` tool calls printed as text by weaker models.
+- **Agent orchestration (after Hermes Agent)**: `todo` (the agent's plan, shown as a card that fills in as it works), `clarify` (questions with up to four choices and a free answer), `execute_code` (a Python script that calls the project tools as functions, each call still permission-checked) and `delegate_task` (up to three parallel subagents, each with only the tools of its role; only their reports come back).
+- **Learning loop**: after real work, a solved error or a correction, Zeus-Agent reviews the conversation in the background and keeps notes, a new skill or a fix to a skill, saying so in the chat. Turn it off in the Skills tab or with `/skills learning off`.
+- **Skills and memory**: persistent memory across projects (`~/.zeus/memories`), built-in and your own skills chosen by the engine for each request, a Skills tab with a local-model skill creator.
+- **Orchestrator**: a staged development pipeline (requirements, design, architecture, detailed design, implementation, tests, verification) with approval gates, a Files tab, a Launch button once everything is approved, and a Deployment step that prepares and runs a Docker deployment.
 - **Backend-enforced permissions**: read-only / approval / trusted / custom, inline approval cards in the conversation (diffs and the exact command, Approve Once / Approve for Session / Reject), path and symlink validation.
 - **Attach documents (MarkItDown)**: besides `.md`, attach PDF, Word, PowerPoint, Excel, CSV, HTML, JSON, XML, EPUB, Jupyter notebooks, ZIP or text files. Zeus-Agent converts them to Markdown with Microsoft's [MarkItDown](https://github.com/microsoft/markitdown) (locally, in an isolated process with no network) and uses the result like any attached `.md`.
 - **Missions (attach a `.md` file)**: click the paperclip (or drop a Markdown file on the prompt box) and Zeus-Agent reads it as the task, then works in rounds until the result is *verified*: the agent does the work, a strict review pass checks every acceptance criterion against evidence (files written, commands run, exit codes), and anything unmet goes back to the agent. It stops when everything is accepted, when you press Stop, when a round makes no progress, or at the round limit. See [Missions](#missions-attach-a-md-file).
@@ -71,7 +78,7 @@ More screens and every command: [docs/COMMANDS.md](docs/COMMANDS.md).
 - **Token usage window** (status bar tokens, the Usage tab, or `/tokens`): a window of its own, so it never slows the conversation. For any conversation you pick it shows the tokens in and out, time to first token, response time, generation speed and where the time went (loading, reading the prompt, writing), per response as charts with hover values, live while you work; "All conversations" compares them. Per-response details are recorded from now on; older conversations show their totals.
 - **Browser tool** (right pane): click a link in a chat answer or in command/terminal output (for example the `http://localhost:5173` a dev server prints), or type an address (`localhost:3000`, `example.com`), and the page or web service opens inside Zeus-Agent. Pages that refuse to be embedded say why and offer your own browser; Ctrl/⌘-click opens your browser directly. See [features/tools](frontend/src/features/tools/README.md).
 - **Live Usage tab**: `ollama ps` (loaded models, GPU/CPU split, keep-alive), GPU utilization / VRAM (NVIDIA, AMD), Ollama and system CPU/RAM, with interactive hover charts, plus real token counts from Ollama.
-- **Session memory in `.zeus/` folders**: every conversation (the context sent to Ollama) is mirrored to `<project>/.zeus/sessions/` and settings to `~/.zeus/settings.json`, and reloaded automatically when Zeus-Agent or the project is opened (even after the internal database is lost). See [Where your data lives](#where-your-data-lives).
+- **Everything of a folder lives in that folder**: its chat in `<project>/.zeus/chat/`, its Orchestrator in `<project>/.zeus/orchestrator/`, a chat with no folder in `~/.zeus/chat/<id>/`, the tool's own settings and skills in `~/.zeus`. Conversations are reloaded when the folder is opened (even after the internal database is lost) and go with the folder. See [Where your data lives](#where-your-data-lives).
 - **Persistent sessions** in SQLite, copy buttons on code blocks, streaming terminal with cancel and timeout.
 - **Offline install**: the `.deb` bundles its Python dependencies; installing needs no network.
 
@@ -186,6 +193,42 @@ If Zeus-Agent was already removed by an older version, `cd backend && .venv/bin/
 conversations, projects and settings (the database), the `.zeus` history and memory folder of each project, `~/.zeus/settings.json` and `state.json`, logs and terminal history. It never touches your own project files, Ollama and its models, or the
 installed program (`sudo apt remove zeus`). It only deletes files it knows by name, never follows a symlink, and refuses requests that come from a web page. Afterwards the app starts as on a first run.
 
+## Memory and skills
+
+- **Memory that follows you.** Besides the project's notes there are two small stores in `~/.zeus/memories/`: `USER.md` (who you are: preferences, how you like answers; 1,375 characters)
+  and `MEMORY.md` (Zeus-Agent's own notes across projects: facts about this computer, conventions, lessons; 2,200 characters). They start every conversation, with their usage shown
+  ("[67% — 1,474/2,200 chars]") so the agent knows when to tidy up. The agent changes them with its `memory` tool (add, patch, remove; it asks like any write; entries that look like
+  instructions or hide text are refused), you edit them in the Memory window (`/memory`, tabs About you / Zeus-Agent's notes) or by hand. The `search_history` tool finds things said
+  in earlier conversations of the project.
+- **Skills, chosen by the engine.** A skill is a short procedure in `SKILL.md` (built in: Python and Node projects, tests, debugging, review, git, docs, refactoring, web pages, REST APIs;
+  yours in `~/.zeus/skills/`; the project's in `.zeus/skills/`; a skill with the same name replaces the one below it). Small local models rarely call a "use skill" tool at the right moment, so
+  for each request Zeus-Agent looks at the project (files: python, node, web...) and at the request (words: fix, test, docs, git...), scores every skill by its `triggers`, `tags`,
+  `applies_to` and description, and puts the best three into the prompt for that turn; the chat says which and why ("Using the skill Writing tests (“tests”, tag test)"). Turn this off with
+  `Choose skills automatically` in the Skills tab or `/skills auto off`; `/<name> request` still applies one by hand; the Orchestrator's stages use them too.
+- **Skills tab and `/skills`.** The Skills tab (right pane; the sidebar's Skills button) lists them with where they come from, which were used for the last request, a "try a request" box that
+  shows what a request would get, and the creator: describe a skill (or learn it from the conversation) and a **local model writes it**; you read and edit the draft and save it for the
+  project or for every project. In the terminal: `/skills`, `/skills try`, `/skills new`, `/skills learn`. The agent can also save a skill itself (`save_skill`, after you approve) when a
+  workflow worked.
+
+## The learning loop and the orchestration tools
+
+- **Learning loop** (`backend/app/agents/learning.py`). After a request that completed with tools, a background review decides whether anything is worth keeping. It is due every 8 turns,
+  after 6 tool calls, after an error that was then solved, or after a correction from you. One model call sees the recent conversation, what is already remembered and the skills that exist,
+  and answers with memory changes (add, patch, remove), at most one new skill and fixes to skills that were used. Everything written passes the same checks as the tools (size limits,
+  injection scan, no duplicates), the chat says what was kept ("Learned: …"), and nothing is written in read-only mode. The agent can also improve a skill it used with `skill_patch`.
+  Off with the Skills tab checkbox or `/skills learning off`; the thresholds are the settings `learn_memory_every` and `learn_skill_calls`.
+- **`todo`**: the plan for a job of three or more steps (id, content, status, optional parent; one item in progress). It is shown as a plan card and in the terminal, and kept with the conversation.
+- **`clarify`**: one to five questions with up to four choices each (and always free text) when the request is ambiguous. The answers come back to the agent; skipping or no answer in 15 minutes
+  tells it to use its judgment. A subagent cannot ask.
+- **`execute_code`**: a Python script that calls `read_file`, `list_files`, `search_files`, `create_file`, `edit_file`, `run_command`, `git_status` and `git_diff` as functions, for jobs with loops.
+  The script itself needs the run-command permission and each call it makes is checked like a direct one; at most 50 calls, 300 seconds and 50,000 characters of output; it does not see the app's
+  environment secrets.
+- **`delegate_task`**: up to three subagents at once, each with a goal, context and a role (`explore` read-only, `write` files, `full` also commands) limited to what the parent may do. They work
+  in temporary conversations, cannot ask, plan, remember or delegate, and only their reports return. Permission requests name the subagent.
+- **In the Orchestrator** the design stages can use `todo` and `clarify` (ask once, before writing, only when the request leaves something open) and the building stages `todo`, `execute_code` and
+  `delegate_task`; every stage and repair round also gets the skills that fit it, and after the last stage the **Deployment** step has an agent with the deployment skill write a Dockerfile,
+  a compose file and `docs/deployment.md` and name the command that **Deploy** then runs in a terminal window.
+
 ## Memory: project notes and long conversations
 
 - **Project memory** (`<project>/.zeus/memory.md`) is a short Markdown file of lasting facts: the stack, conventions, the test command, your preferences. Every turn of
@@ -215,19 +258,27 @@ Zeus-Agent runs its models with [Ollama](https://ollama.com) and is built around
 model dropdown shows the progress, and Enter waits for it). If Ollama is missing or not running, Zeus-Agent says so and points to the setup steps at
 [zeus-agent.web.app](https://zeus-agent.web.app). In the terminal, `zeus --cli --continue` resumes the conversation you had in the desktop app, model included.
 
+
+A model that is slow to answer (a large model on a CPU or a small GPU reading a long prompt) is waited for up to 30 minutes; set `ZEUS_MODEL_TIMEOUT` (seconds) to change that.
+
 ## Where your data lives
+
+Everything about a folder is kept **in that folder** and everything about the tool is kept **in the tool's home**, so projects are portable between Zeus-Agent installations and nothing of a project is left behind when its folder is deleted.
 
 | Location | Contents |
 |---|---|
-| `<project>/.zeus/sessions/<id>.json` | One file per conversation: messages, tool calls, model, context size, token counts |
-| `<project>/.zeus/project.json`, `README.md`, `.gitignore` | Project info; `.gitignore` contains `*` so history is **never committed** by accident |
-| `~/.zeus/settings.json` | Ollama endpoint, default model/context, the list of known projects |
-| `~/.zeus/state.json` | Where you were: project, conversation, model, context and permission mode, written by the desktop app and by `zeus --cli`. `zeus --cli --continue` resumes it |
-| `~/.local/share/zeus/zeus.db` | Live SQLite store (fast queries); the `.zeus` files are the durable copy it is rebuilt from |
+| `<project>/.zeus/chat/sessions/<id>.json`, `chat/usage/<id>.jsonl` | The folder's **chat**: one file per conversation (messages, tool calls, model, context size, token counts) and its token usage (one line per model call, written as each call ends; the Token usage window's graphs are rebuilt from these) |
+| `<project>/.zeus/orchestrator/` | The folder's **Orchestrator**: `state.json`, `console.jsonl`, run logs, `pipelines/<id>/` for more pipelines, and its own conversations in `orchestrator/sessions/` and `orchestrator/usage/` |
+| `<project>/.zeus/memory.md`, `skills/`, `agents/`, `project.json`, `README.md`, `.gitignore` | Notes about the project, its own skills and agents, project info; `.gitignore` contains `*` so history is **never committed** by accident |
+| `~/.zeus/settings.json`, `state.json` | The **tool's** settings (Ollama endpoint, default model and context, switches) and where you were (written by the desktop app and by `zeus --cli`, which resumes it with `--continue`). No list of projects, no conversations of a folder |
+| `~/.zeus/skills/`, `agents/`, `memories/` | Your skills and agents for every project, and the notes about you and Zeus-Agent's own notes (`USER.md`, `MEMORY.md`) |
+| `~/.zeus/chat/<id>/session.json`, `usage.jsonl` | A conversation that has **no folder** (yet). When you give it a folder its files move into that folder's `.zeus/chat/` |
+| `~/.local/share/zeus/zeus.db` | An **index** of the folders (so lists and searches are fast), logs and terminal history. It is a cache: it can be lost and is rebuilt as folders are opened |
 
-On startup Zeus-Agent restores any projects, settings and sessions that the database lacks; adding or opening a project
-restores its `.zeus/sessions`. Removing a project from Zeus-Agent (or a lost database) never deletes `.zeus/`; deleting a session does remove its file.
-Delete a project's `.zeus/` folder to forget its history. Safety: **permissions are never read from `.zeus/`** (a cloned repo cannot pre-grant
+`<id>` is the conversation's own id, the same on every computer (not a counting number), so a folder copied to another computer finds its conversations, token usage and Orchestrator pipelines there. When you open a folder,
+Zeus-Agent reads its `.zeus` and brings its conversations back; a folder whose files were deleted, moved or lost is **forgotten** (with its conversations in the index) instead of lingering in the lists, so deleting a project folder in your file manager removes the project and its history from the Orchestrator and the chat.
+Removing a project in Zeus-Agent never deletes its `.zeus`. Older versions kept `.zeus/sessions` and `.zeus/usage`: these are moved to the new layout the first time the folder is opened.
+Uninstalling (`sudo apt remove zeus`) deletes the whole of `~/.zeus` and the database for every user, and never anything inside a project (create `~/.zeus/keep-data` to keep them). Safety: **permissions are never read from `.zeus/`** (a cloned repo cannot pre-grant
 itself "trusted" mode), imported sessions are schema-validated and size-limited, and the agent's file tools cannot write to `.zeus/`.
 
 ## Permissions
@@ -250,15 +301,16 @@ file/command), not to a whole category.
 ## Tests
 
 ```bash
-cd backend && .venv/bin/python -m pytest      # permissions, path safety, tools, runner, agent loop, API
-cd frontend && npm test && npm run build      # unit tests + typecheck + production bundle
+cd backend && .venv/bin/python -m pytest      # permissions, path safety, tools, runner, agent loop, learning, orchestrator, API (808 tests)
+cd frontend && npm test && npm run build      # unit tests (189) + typecheck + production bundle
+backend/.venv/bin/python scripts/e2e/run.py   # end-to-end: real GUI and terminal app against a fake Ollama (40 cases)
 python3 scripts/manual/real_model_demo.py --parent /tmp/zeus-demo --name zeus-notes   # REAL-model demo (needs running backend + Ollama)
 ```
 
 ## Repository layout
 
 ```
-backend/      FastAPI backend and terminal app, organised by feature: core, system, modelconnectors, modelhub, toolchain, agents, memory, workspace, documents, maintenance, mcp, api, cli (+ tests that mirror them)
+backend/      FastAPI backend and terminal app, organised by feature: core, system, modelconnectors, modelhub, toolchain, agents, orchestrator, memory, workspace, documents, maintenance, mcp, api, cli (+ tests that mirror them)
 frontend/     React + TypeScript + Tailwind UI (feature folders under src/features)
 src-tauri/    Tauri 2 desktop shell (spawns/stops the backend) and app icons
 packaging/    build-deb.sh, version.py, make-wheelhouse.sh, Debian postinst/prerm
@@ -266,16 +318,28 @@ scripts/      e2e/ (end-to-end suite), manual/ (one-off real-model and browser c
 docs/         ARCHITECTURE.md, STRUCTURE.md (the map and the layering rules), COMMANDS.md (zeus --cli reference), agentic/ (requirements, design, development, testing and agent orchestration), screenshots
 ```
 
-## Roadmap
+## Orchestrator
 
-**Orchestrator** (the card beside New chat, Open folder and New project on the start page): a project-scoped development pipeline, not a chat. The **Studio** page shows every pipeline of every workspace folder at once (progress, the agent working now, approvals waiting, failures, the flow of each pipeline, an activity log and a creation log of the files the agents made); a project can have several pipelines side by side and there can be several workspace folders. Its projects are kept apart from the normal ones: you choose a workspace folder, make or open projects inside it, and a normal project that lies below the workspace can be moved into the Orchestrator (and back). Seven stages, each one an
+**Orchestrator** (the card beside New chat, Open folder and New project on the start page): a project-scoped development pipeline, not a chat. The **Studio** page shows every pipeline of every project at once (progress, the agent working now, approvals waiting, failures, the flow of each pipeline, an activity log and a creation log of the files the agents made); a project can have several pipelines side by side. Its projects are kept apart from the normal ones: there is nothing to set up first, you open any folder from any location, or create a new project folder in a location you choose, and any normal project can be moved into the Orchestrator (and back). Seven stages, each one an
 agent run that writes one document in `<project>/docs/`: requirements (`01-srs.md`), system design (`02-system-spec.md`), architecture (`03-hld.md`), detailed design
 (`04-lld.md`), implementation (code in `src/`, `05-coding-notes.md`), testing (`06-test-plan.md`, tests in `tests/`) and verification (`07-test-results.md`, written from the
 project's real test runner). You approve or edit each document before the next stage can start (approving starts the next stage; tick **Auto proceed** to approve and continue automatically, stopping at a failure); progress and approvals are in `<project>/.zeus/orchestrator/state.json` and every
 run adds a line to `runs.log` there. A stage stops, with the reason shown, on a denied permission, the step cap, a loop or an error, and after three failures in a row until you reset it.
 A change request is recorded in `docs/CHANGELOG.md` and marks the stages it touches as needing to be redone and approved again. Code: `backend/app/orchestrator/`,
-`api/routes/orchestrator.py`, `frontend/src/features/orchestrator/`. This is the product feature; `docs/agentic/` describes how Zeus itself is built.
-Memory, RAG and dashboards remain out of scope.
+`api/routes/orchestrator/`, `frontend/src/features/orchestrator/`. This is the product feature; `docs/agentic/` describes how Zeus itself is built.
+
+**Documents for Obsidian.** Every pipeline document is written in Obsidian's Markdown: YAML properties (title, tags, stage, project, dates), `[[wikilinks]]` between the documents (by their path from `docs/`, so pipelines do not clash), callouts for assumptions, risks and decisions, and Mermaid diagrams. Zeus-Agent adds what the model leaves out and keeps an `index.md` note (the request, a table of the phases with links and status, a status-coloured Mermaid map). The Document tab's **Open in Obsidian** button opens the `docs/` folder as a vault (or the document you picked); the first time, `docs/.obsidian/app.json` is written so links use full paths, and an existing one is never changed. Obsidian itself is not needed for the documents to read well as plain Markdown.
+
+**Code comments.** The built-in **Doxygen comments** skill is always given to the implementation phase and to the debugger: a `@file`/`@brief` block per file, `@brief`, `@param` and `@return` on every class and function (the comment style of the language: `/** */` for C, C++, Java and JavaScript, docstrings with Doxygen tags for Python, `///` for Rust), and a `Doxyfile` (`INPUT = src`, `OUTPUT_DIRECTORY = docs/api`). In chats it is chosen like any skill when you ask for Doxygen or for documented code.
+
+**One prompt, a pipeline beside it.** The Orchestrator's centre is split in two: the **conversation** on the left with a single prompt box and the **pipeline** on the right (the phase rail, one card per phase with its live steps, Approve and Run, then Launch and Deployment). There are no modes to pick: Zeus-Agent works out whether what you typed is a **new request**, **feedback** on a phase, a **change request** or an **error to debug**. A small model decides (the smallest installed chat model, or the one set as `intent_model`; if it cannot, simple rules do: no request yet is the request, error text is for the debugger, a phase waiting for review means feedback, a finished project means a change), or you say it yourself by starting with `/request`, `/feedback`, `/change` or `/debug`. A new request in a project that already has one starts another pipeline. The message appears in the conversation labelled with what it was taken as, and what comes back (a phase is ready for review, an approval, what the debugger found and changed) arrives as replies in the same conversation, which is kept with the pipeline. Each phase card has a **console**: every line the agent prints, the tools it calls and the output of the commands it runs, added at the bottom as it happens, following the newest line while you are at the bottom and scrollable to the top (earlier lines load as you scroll up). The lines are stored in the project (`.zeus/orchestrator/console.jsonl`, about 6,000 lines at most), so they are there after a reload or a restart. While a pipeline is running (a phase, the debugger or the deployment) its panel shows a **Stop** bar, and the running phase has a Stop of its own: a stopped phase is marked "You stopped it.", is not counted as a failure, does not start the next phase, and has a **Retry** button. The right pane keeps Files, Document, Run (the report of the run on top and its timeline below, which can be maximized), Usage and Settings. The left panel has a **Skills** tab like the chat's: the skills available, which of them the Orchestrator's agents used and in which phases, a box to try a request, and the creator.
+
+**Debug prompt.** Errors and concerns typed into the prompt box are for continuous development: paste an error or a log, or describe a concern, and a debugger agent reads it together with what Zeus-Agent already knows (the project request, the last Launch output, the last test results, the earlier reports), runs the program or the tests to see the real error, fixes the code with the smallest change, runs the tests again and reports the cause, the files it changed and the test result. It asks permission like any stage, uses the skills for fixing, and can ask you a question. Every report and result is kept in `docs/debug-log.md` and the changelog, and each new report is sent with what the earlier ones found, so you can keep going until it works. A failed **Launch** puts its error into the prompt box, to be sent to the debugger.
+Zeus-Agent also **learns from its own work** (after Hermes Agent's learning loop): after a request that took real work, an error that was solved or a correction from you, it looks back in the background and keeps what is worth keeping, a note about you or the project, a new skill, a fix to a skill it used, and says so in the chat ("Learned: ..."); turn it off in the Skills tab or with `/skills learning off`. Agents plan with **todo** (a plan card that fills in as they work), ask you with **clarify** (questions with choices), run a script that calls the tools in a loop with **execute_code**, and hand independent pieces to up to three subagents with **delegate_task**; the Orchestrator's stages use them too (the design stages ask once when the request leaves something open). Verification repairs until it passes: when the real tests fail, the coding model fixes the code and the tests run again, round after round (at most 12), each repair told what the earlier ones tried; it stops for a human only when repairs stop changing the result or the limit is reached. Obsidian documents and Doxygen comments are built-in skills the Orchestrator always applies to the phases that write a document or code. Each Orchestrator project under a workspace has a trash icon to delete it (the folder is kept unless you tick "Also delete the project folder"). The Orchestrator uses skills too: each phase, repair round and change request gets the skills that fit it (testing gets the testing skill, a failure the debugging skill, a change request the change-request skill; the phase card shows which), and after the last stage **Prepare deployment** has an agent with the deployment skill write a Dockerfile, a compose file, an environment example and `docs/deployment.md` and name the command that deploys it, and **Deploy** runs that command in a terminal window. "Make a skill from this run" keeps what worked for next time. The Orchestrator's right pane starts with a **Files** tab (the project folder, with a right-click menu for files and folders), and when every stage is approved a **Launch** button runs the finished project by what it is: a web server is started and opened in your browser, a web page is opened, a terminal program runs in a terminal window, a window program is started (the gear changes the kind, command or port; Stop ends a server it started).
+
+## Roadmap
+
+Planned: MCP servers (`backend/app/mcp/`). Out of scope for now: retrieval over projects (RAG) and dashboards.
 
 ## License
 

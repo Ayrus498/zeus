@@ -4,12 +4,16 @@
     <project>/.zeus/skills/<slug>/SKILL.md      a skill for this project
     ~/.zeus/agents/<slug>.md                    an agent for every project
     ~/.zeus/skills/<slug>/SKILL.md              a skill for every project
+    <this package>/builtin_skills/<slug>/SKILL.md   the skills that come with Zeus-Agent (read only; a skill with the same name elsewhere replaces one)
 
 A project's entry replaces a user-wide one with the same slug. Files are plain text with a few `key: value` lines, then the instructions:
 
     ---
     name: Reviewer
     description: Reviews a diff for bugs
+    triggers: review, code review, audit      (skills only, optional: words in a request that make Zeus-Agent use it)
+    tags: review, quality                     (skills only, optional)
+    applies_to: python, node                  (skills only, optional: only for these kinds of project)
     model: qwen3-coder:30b          (agents only, optional)
     tools: read_file, list_files    (agents only, optional: limits what the agent may call)
     ---
@@ -27,9 +31,12 @@ from pathlib import Path
 from ..toolchain.engine import SCHEMA_BY_NAME
 from .zeusdir import zeus_home
 
+BUILTIN_DIR = Path(__file__).parent / "builtin_skills"
 MAX_BODY = 20_000
+MAX_LIST = 16
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 SCOPES = ("project", "user")
+LIST_FIELDS = ("triggers", "tags", "applies_to")
 
 
 class KitError(Exception):
@@ -78,17 +85,34 @@ def _read(path: Path) -> str | None:
         return None
 
 
+def as_list(v) -> list[str]:
+    """'a, b' or ['a', 'b'] -> ['a', 'b'] (lower case, no empty items, at most MAX_LIST of them)."""
+    items = v.split(",") if isinstance(v, str) else list(v or [])
+    out = []
+    for i in items:
+        i = " ".join(str(i).split()).lower()[:40]
+        if i and i not in out:
+            out.append(i)
+    return out[:MAX_LIST]
+
+
 def _entry(kind: str, scope: str, slug: str, path: Path, text: str) -> dict:
     meta, body = parse(text)
     tools = [t.strip() for t in meta.get("tools", "").split(",") if t.strip()]
-    return {"kind": kind, "slug": slug, "name": meta.get("name") or slug, "description": meta.get("description", ""), "scope": scope,
-            "model": meta.get("model") or None, "tools": tools, "instructions": body.strip(), "path": str(path)}
+    e = {"kind": kind, "slug": slug, "name": meta.get("name") or slug, "description": meta.get("description", ""), "scope": scope,
+         "model": meta.get("model") or None, "tools": tools, "instructions": body.strip(), "path": str(path)}
+    if kind == "skill":
+        e.update({k: as_list(meta.get(k, "")) for k in LIST_FIELDS})
+        e["readonly"] = scope == "builtin"
+    return e
 
 
 def _scan(kind: str, scope: str, project_path: str | None) -> list[dict]:
     try:
-        base = root(scope, project_path) / ("agents" if kind == "agent" else "skills")
+        base = BUILTIN_DIR if scope == "builtin" else root(scope, project_path) / ("agents" if kind == "agent" else "skills")
     except KitError:
+        return []
+    if scope == "builtin" and kind != "skill":
         return []
     out = []
     if not base.is_dir() or base.is_symlink():
@@ -107,7 +131,8 @@ def _scan(kind: str, scope: str, project_path: str | None) -> list[dict]:
 
 
 def _merged(kind: str, project_path: str | None) -> list[dict]:
-    items = {e["slug"]: e for e in _scan(kind, "user", None)}
+    items = {e["slug"]: e for e in _scan(kind, "builtin", None)}                       # what comes with Zeus-Agent, then yours, then the project's
+    items.update({e["slug"]: e for e in _scan(kind, "user", None)})
     items.update({e["slug"]: e for e in _scan(kind, "project", project_path)})      # the project's own entry wins
     return sorted(items.values(), key=lambda e: e["name"].lower())
 
@@ -138,10 +163,13 @@ def _check(name: str, description: str, instructions: str) -> str:
 
 
 def save(kind: str, scope: str, project_path: str | None, name: str, description: str, instructions: str,
-         model: str | None = None, tools: list[str] | None = None, overwrite: bool = False) -> dict:
+         model: str | None = None, tools: list[str] | None = None, overwrite: bool = False,
+         triggers: list[str] | None = None, tags: list[str] | None = None, applies_to: list[str] | None = None) -> dict:
     slug = _check(name, description, instructions)
     base = root(scope, project_path)
     meta = {"name": name.strip(), "description": description.strip()}
+    if kind == "skill":
+        meta.update({"triggers": ", ".join(as_list(triggers)), "tags": ", ".join(as_list(tags)), "applies_to": ", ".join(as_list(applies_to))})
     if kind == "agent":
         bad = [t for t in (tools or []) if t not in SCHEMA_BY_NAME]
         if bad:
@@ -160,6 +188,8 @@ def save(kind: str, scope: str, project_path: str | None, name: str, description
 def delete(kind: str, scope: str, project_path: str | None, slug: str) -> None:
     if not SLUG.match(slug or ""):
         raise KitError("unknown name")
+    if scope == "builtin":
+        raise KitError("the skills that come with Zeus-Agent cannot be deleted: save a skill with the same name to replace one")
     base = root(scope, project_path) / ("agents" if kind == "agent" else "skills")
     target = base / f"{slug}.md" if kind == "agent" else base / slug
     if not (target.exists() or target.is_symlink()) or target.parent != base:
@@ -181,3 +211,20 @@ def skills_note(skills: list[dict]) -> str:
 
 def persona(agent: dict | None) -> str:
     return f"\n\n## Agent: {agent['name']}\n{agent['instructions']}" if agent else ""
+
+
+def patch_skill(project_path: str | None, name: str, old: str, new: str) -> dict:
+    """Improve a skill in place: replace one exact, unique piece of its instructions. A skill that comes with Zeus-Agent is copied into the project (or the user's skills) with the change, so
+    the original stays and the improved one takes its place."""
+    want = slugify(name)
+    sk = next((s for s in list_skills(project_path) if s["slug"] == want or s["name"].lower() == name.strip().lower()), None)
+    if not sk:
+        raise KitError(f"no skill named '{name}'")
+    if not old.strip():
+        raise KitError("old_string is empty")
+    n = sk["instructions"].count(old)
+    if n != 1:
+        raise KitError("old_string was not found in the skill" if n == 0 else f"old_string appears {n} times in the skill: include more of the surrounding text")
+    scope = sk["scope"] if sk["scope"] != "builtin" else ("project" if project_path else "user")
+    return save("skill", scope, project_path if scope == "project" else None, sk["name"], sk["description"], sk["instructions"].replace(old, new, 1),
+                triggers=sk.get("triggers"), tags=sk.get("tags"), applies_to=sk.get("applies_to"), overwrite=True)

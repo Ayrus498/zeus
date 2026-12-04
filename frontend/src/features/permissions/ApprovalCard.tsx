@@ -3,6 +3,7 @@ import { CodeBox } from "../../components/ui/copy";
 import { Button } from "../../components/ui/button";
 import { DiffView } from "../chat/DiffView";
 import { useApp } from "../../stores/app";
+import { ClarifyCard } from "./ClarifyCard";
 
 const LABEL: Record<string, string> = {
   create_file: "Create file", edit_file: "Edit file", delete_file: "Delete file", run_command: "Run command",
@@ -16,6 +17,7 @@ export function ApprovalCard() {
   const mine = pending.filter((p) => !p.session_id || p.session_id === session?.id);
   const req = mine[0];
   if (!req) return null;
+  if (req.action === "clarify") return <ClarifyCard req={req} count={mine.length} respond={respond} />;
   const isCmd = CMD_ACTIONS.includes(req.action);
   return (
     <div className="my-2 overflow-hidden rounded-lg border border-warn/50 bg-surface shadow-lg" role="alertdialog" aria-label="Permission request" data-testid="approval-card">

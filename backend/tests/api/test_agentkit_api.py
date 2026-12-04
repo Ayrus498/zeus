@@ -3,6 +3,15 @@ from pathlib import Path
 
 from app.workspace.zeusdir import zeus_home
 
+import pytest
+
+@pytest.fixture(autouse=True)
+def no_builtin_skills(monkeypatch, tmp_path_factory):
+    """These tests are about the skills a user and a project save; the ones that come with Zeus-Agent are tested in test_skills.py."""
+    from app.workspace import agentkit
+    monkeypatch.setattr(agentkit, "BUILTIN_DIR", tmp_path_factory.mktemp("nobuiltin"))
+
+
 
 def project(client, tmp_path, name="p"):
     d = tmp_path / name
@@ -53,5 +62,5 @@ def test_a_chat_remembers_its_agent_and_the_file_mirror_keeps_it(client, tmp_pat
     assert sess["agent"] == "reviewer"
     client.app.state.zfiles.flush()
     import json
-    doc = json.loads(next((Path(p["path"]) / ".zeus" / "sessions").glob("*.json")).read_text())
+    doc = json.loads(next((Path(p["path"]) / ".zeus" / "chat" / "sessions").glob("*.json")).read_text())
     assert doc["agent"] == "reviewer"

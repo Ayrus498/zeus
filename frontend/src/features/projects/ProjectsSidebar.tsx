@@ -1,6 +1,7 @@
 import { ConfirmDialog, type ConfirmRequest } from "../../components/ui/confirm";
 import { useState } from "react";
 import { SettingsMenu } from "../models/SettingsMenu";
+import { ViewSwitch } from "./ViewSwitch";
 import { Bot, Check, FolderOpen, Workflow, FolderPlus, Pencil, Plus, Sparkles, Trash2, Zap, X } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
@@ -34,7 +35,7 @@ export function NewProjectDialog({ open, onClose }: { open: boolean; onClose: ()
 
 export function ProjectsSidebar() {
   const noun = useNoun();
-  const { projects, project, sessions, session, selectProject, addProjectFromPicker, removeProject, orchWorkspaces, adoptProject, setChatSetup, setKitOpen, selectSession, renameSession, deleteSession, ollama } = useApp();
+  const { projects, project, sessions, session, selectProject, addProjectFromPicker, removeProject, adoptProject, setChatSetup, setKitOpen, selectSession, renameSession, deleteSession, ollama } = useApp();
   const engineOk = !!ollama?.connected;
   const [creating, setCreating] = useState(false);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
@@ -48,7 +49,7 @@ export function ProjectsSidebar() {
       <div className="space-y-0.5 px-3 pb-2">
         <Button className="w-full" onClick={() => setChatSetup({ projectId: project && !project.scratch ? project.id : null })} data-testid="sidebar-new-chat"><Plus size={15} /> New {noun}</Button>
         <button className="flex w-full cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm hover:bg-surface-2" onClick={() => setKitOpen("agent")} data-testid="sidebar-new-agent"><Bot size={15} className="text-accent" />New agent</button>
-        <button className="flex w-full cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm hover:bg-surface-2" onClick={() => setKitOpen("skill")} data-testid="sidebar-skills"><Sparkles size={15} className="text-accent" />Skills</button>
+        <button className="flex w-full cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm hover:bg-surface-2" onClick={() => useApp.getState().setRightTab("skills")} data-testid="sidebar-skills" title="The skills Zeus-Agent can use, and the skill creator"><Sparkles size={15} className="text-accent" />Skills</button>
       </div>
 
       <div className="flex items-center justify-between px-4 pt-2 text-[11px] font-medium uppercase tracking-wide text-muted">Projects
@@ -59,8 +60,8 @@ export function ProjectsSidebar() {
           <div key={p.id} className={cn("group flex items-center gap-2 rounded-md px-2 py-1.5", project?.id === p.id ? "bg-surface-2" : "hover:bg-surface-2/60", p.exists === false && "opacity-50")}>
             <button className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left" onClick={() => void selectProject(p.id)} title={p.path}>
               <span>📁</span><span className="min-w-0"><span className="block truncate text-sm">{p.name}</span>{project?.id === p.id && <span className="block truncate font-mono text-[10px] text-muted">{p.path}</span>}</span></button>
-            {orchWorkspaces.some((w) => p.path.startsWith(w.replace(/\/+$/, "") + "/")) && (
-              <button title="Make this an Orchestrator project (it is below the Orchestrator's workspace folder)" aria-label={`Make ${p.name} an Orchestrator project`} data-testid="make-orchestrator" className="hidden cursor-pointer rounded p-1 text-muted hover:text-accent group-hover:block"
+            {(
+              <button title="Make this an Orchestrator project " aria-label={`Make ${p.name} an Orchestrator project`} data-testid="make-orchestrator" className="hidden cursor-pointer rounded p-1 text-muted hover:text-accent group-hover:block"
                 onClick={() => setConfirmReq({ title: `Move "${p.name}" to the Orchestrator?`, description: "It becomes an Orchestrator project and leaves this list; open it from the Orchestrator. Its files and conversations stay where they are, and you can move it back from the Orchestrator.", confirmLabel: "Move to the Orchestrator", onConfirm: () => adoptProject(p.id) })}><Workflow size={13} /></button>)}
             <button title="Remove from Zeus-Agent (files are kept)" aria-label={`Remove ${p.name}`} className="hidden cursor-pointer rounded p-1 text-muted hover:text-danger group-hover:block"
               onClick={() => setConfirmReq({ title: `Remove "${p.name}" from Zeus-Agent?`, description: "Your files on disk will NOT be deleted. Its conversation history stays in the project's .zeus folder and comes back if you add the folder again.", confirmLabel: "Remove", onConfirm: () => removeProject(p.id) })}><X size={13} /></button>
@@ -82,6 +83,7 @@ export function ProjectsSidebar() {
           </div>))}
         {project && !sessions.length && <div className="px-2 py-2 text-xs text-muted">No {noun}s yet.</div>}
       </div>
+      <ViewSwitch to="orchestrator" />
       <SettingsMenu />
       <NewProjectDialog open={creating} onClose={() => setCreating(false)} />
       <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(null)} />

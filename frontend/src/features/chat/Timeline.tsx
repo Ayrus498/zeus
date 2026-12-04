@@ -6,6 +6,7 @@ import { LocalCard } from "../commands/LocalCard";
 import { Markdown } from "./Markdown";
 import { useApp } from "../../stores/app";
 import { ApprovalCard } from "../permissions/ApprovalCard";
+import { PlanCard, SubagentCard } from "./PlanCard";
 import { MissionCard } from "./MissionCard";
 import { CodeBox } from "../../components/ui/copy";
 import { useStickScroll } from "../../hooks/useStickScroll";
@@ -121,6 +122,8 @@ export function Timeline({ items }: { items: TimelineItem[] }) {
               {it.previous && it.previous !== it.model ? <> (switching from <span className="font-mono">{it.previous}</span>; loading may take a few seconds)</> : null}
               {!it.tools ? " · no tools this turn (reasoning-only model)" : ""}</span></div>);
         if (it.kind === "mission") return <MissionCard key={`m${it.mid ?? i}`} item={it} />;
+        if (it.kind === "plan") return <PlanCard key={i} todos={it.todos} />;
+        if (it.kind === "subagent") return <SubagentCard key={i} item={it} />;
         if (it.kind === "tool") return <ToolCard key={i} item={it} />;
         if (it.kind === "command") return <CommandCard key={i} item={it} />;
         if (it.kind === "local") return <LocalCard key={i} item={it} />;

@@ -184,7 +184,33 @@ class Renderer:
         self._row(("  Σ ", PURPLE), ("summarised", "bold"), (f"  the first {ev.get('covers')} messages (about {ev.get('tokens_before', 0):,} → {ev.get('tokens_after', 0):,} tokens); /summary shows it", DIM))
 
     def on_memory_saved(self, ev):
-        self._row(("  ✎ ", PURPLE), ("project memory" if ev.get("added") else "already in project memory", "bold"), (f"  {ev.get('note', '')}", DIM))
+        where = {"user": "your profile", "notes": "Zeus-Agent's notes"}.get(ev.get("target"), "project memory")
+        what = {"patch": "updated ", "remove": "removed from "}.get(ev.get("action"), "" if ev.get("added") else "already in ")
+        if ev.get("learned"):
+            return
+        self._row(("  ✎ ", PURPLE), (what + where, "bold"), (f"  {ev.get('note', '')}", DIM))
+
+    def on_skills_used(self, ev):
+        self._row(("  ✦ ", PURPLE), ("skills ", "bold"), ("; ".join(f"{s['name']} ({', '.join(s['why'][:2])})" for s in ev.get("skills", [])), DIM))
+
+    def on_skill_saved(self, ev):
+        if ev.get("learned"):
+            return                                                       # (announced by the "Learned: ..." notice)
+        self._row(("  ✦ ", PURPLE), ("improved the skill " if ev.get("patched") else "saved the skill ", "bold"), (ev.get("name", ""), ""), (f" ({ev.get('scope')})", DIM))
+
+    def on_todo_updated(self, ev):
+        mark = {"pending": "☐", "in_progress": "▶", "completed": "☑", "cancelled": "✗"}
+        todos = ev.get("todos", [])
+        done = sum(t["status"] in ("completed", "cancelled") for t in todos)
+        self._row(("  ☰ ", PURPLE), (f"plan {done}/{len(todos)}", "bold"))
+        for t in todos:
+            self._row(("     ", ""), (f"{mark.get(t['status'], '☐')} {'  ' if t.get('parent') else ''}{t['content']}", "" if t["status"] != "completed" else DIM))
+
+    def on_subagent(self, ev):
+        if ev.get("status") == "started":
+            self._row(("  ⇉ ", PURPLE), (f"subagent {ev.get('index')} ", "bold"), (f"({ev.get('role')}) {ev.get('goal', '')[:100]}", DIM))
+        else:
+            self._row(("  ⇇ ", OK if ev.get("status") == "completed" else ERR), (f"subagent {ev.get('index')} {ev.get('status')} ", "bold"), (" ".join(str(ev.get("summary", "")).split())[:160], DIM))
 
     def on_error(self, ev):
         self._flush_answer()

@@ -230,7 +230,7 @@ def test_summary_is_mirrored_to_the_session_file_and_restored(client, ws_dir):
     db.x("UPDATE sessions SET summary='Goal: x', summary_msgs=2, summary_updated=7 WHERE id=?", (s["id"],))
     zf = client.app.state.zfiles
     assert zf.write_session(s["id"])
-    doc = json.loads(next((ws_dir / ".zeus" / "sessions").glob("*.json")).read_text())
+    doc = json.loads(next((ws_dir / ".zeus" / "chat" / "sessions").glob("*.json")).read_text())
     assert doc["summary"] == "Goal: x" and doc["summary_msgs"] == 2
     db.x("DELETE FROM sessions WHERE id=?", (s["id"],))
     zf.restore_project(client.get("/api/projects").json()[0])

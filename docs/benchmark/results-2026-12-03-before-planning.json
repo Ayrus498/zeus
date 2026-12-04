@@ -1,0 +1,30 @@
+{
+  "date": "2026-12-03",
+  "commit": "946270b",
+  "n": 1,
+  "summary": {
+    "models": {
+      "qwen3-coder:30b": {
+        "runs": 1,
+        "passes": 1,
+        "pass_rate": 1.0
+      }
+    },
+    "cells": {
+      "intervals-lib|qwen3-coder:30b": {
+        "spec": "intervals-lib",
+        "model": "qwen3-coder:30b",
+        "n": 1,
+        "passes": 1,
+        "pass_rate": 1.0,
+        "median_seconds": 1917.4,
+        "median_repair_rounds": 2,
+        "other_outcomes": {},
+        "false_claims": 0
+      }
+    }
+  },
+  "runs": [
+    "intervals-lib-qwen3-coder_30b-1-b9ba9c"
+  ]
+}

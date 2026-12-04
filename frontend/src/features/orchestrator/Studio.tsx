@@ -5,8 +5,10 @@ import { cn } from "../../lib/utils";
 import { api } from "../../services/api";
 import type { OrchActivity, OrchStudio, OrchStudioCard } from "../../services/types";
 import { Flow } from "./Flow";
+import { useApp } from "../../stores/app";
+import { ChildrenBlock } from "./ChildrenBlock";
 import { fmtDuration } from "./feed";
-import { groupByWorkspace, isCreation, progressPct, statusLine } from "./studio";
+import { groupByProject, isCreation, needsYou, progressPct, statusLine } from "./studio";
 
 const clock = (t: number) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const TONE = { running: "text-accent", waiting: "text-warn", failed: "text-danger", done: "text-ok", idle: "text-muted" } as const;
@@ -16,7 +18,7 @@ function Tile({ icon: Icon, label, value, tone, testId }: { icon: typeof Layers;
   return <div className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2" data-testid={testId}><Icon size={16} className={tone ?? "text-muted"} /><div><div className="font-mono text-lg font-semibold leading-tight">{value}</div><div className="text-[11px] text-muted">{label}</div></div></div>;
 }
 
-/** The studio: every pipeline of every workspace at a glance (progress, who is working, what waits for you), the flow of the selected pipeline, and the logs of what the agents did. */
+/** The studio: every pipeline of every project at a glance (progress, who is working, what waits for you), the flow of the selected pipeline, and the logs of what the agents did. */
 export function Studio({ onOpen }: { onOpen(projectId: number, pipelineId: string, stage?: number): void }) {
   const [data, setData] = useState<OrchStudio | null>(null);
   const [events, setEvents] = useState<OrchActivity[]>([]);
@@ -25,6 +27,7 @@ export function Studio({ onOpen }: { onOpen(projectId: number, pipelineId: strin
   const [filter, setFilter] = useState<string>("all");
   const [now, setNow] = useState(Date.now() / 1000);
   const [error, setError] = useState<string | null>(null);
+  const toast = useApp((s) => s.toast);
 
   useEffect(() => {                                                                          // one request at a time, the next one after the answer; nothing while the window is hidden
     let stop = false, timer: ReturnType<typeof setTimeout> | undefined;
@@ -45,7 +48,7 @@ export function Studio({ onOpen }: { onOpen(projectId: number, pipelineId: strin
   const cards = data?.pipelines ?? [];
   const key = (c: OrchStudioCard) => `${c.project.id}:${c.pipeline.id}`;
   const chosen = cards.find((c) => key(c) === selected) ?? cards.find((c) => c.running) ?? cards.find((c) => c.review.length) ?? [...cards].sort((a, b) => b.updated - a.updated)[0] ?? null;        // the one you picked, else the busiest
-  const groups = useMemo(() => groupByWorkspace(cards), [cards]);
+  const groups = useMemo(() => groupByProject(cards), [cards]);
   const working = cards.filter((c) => c.running);
   const shown = events.filter((e) => (filter === "all" || `${e.project_id}:${e.pipeline_id}` === filter) && (logTab === "creations" ? isCreation(e) : true));
   const t = data?.totals;
@@ -72,10 +75,10 @@ export function Studio({ onOpen }: { onOpen(projectId: number, pipelineId: strin
       <div className="mt-4 grid min-h-0 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <section aria-label="Pipelines" data-testid="studio-pipelines">
           <h2 className="mb-2 text-sm font-semibold">Pipelines</h2>
-          {!cards.length && <p className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted" data-testid="studio-empty">No pipelines yet. Add a workspace folder, create a project in it, and describe what to build.</p>}
+          {!cards.length && <p className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted" data-testid="studio-empty">No pipelines yet. Open a folder or create a project, and describe what to build.</p>}
           {groups.map((g) => (
-            <div key={g.workspace ?? "none"} className="mb-4">
-              <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted"><span className="truncate font-mono" title={g.workspace ?? ""} data-testid="studio-workspace">{g.workspace ?? "Outside every workspace folder"}</span>{g.cards.some((c) => c.review.length > 0) && <span className="flex shrink-0 items-center gap-0.5 text-warn" data-testid="studio-workspace-badge"><CircleAlert size={12} strokeWidth={2.4} />{g.cards.reduce((a, c) => a + c.review.length, 0)} to approve</span>}</div>
+            <div key={g.project.id} className="mb-4">
+              <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted"><span className="truncate font-mono" title={g.project.path} data-testid="studio-project">{g.project.name} · {g.project.path}</span>{g.cards.some((c) => needsYou(c) > 0) && <span className="flex shrink-0 items-center gap-0.5 text-warn" data-testid="studio-project-badge"><CircleAlert size={12} strokeWidth={2.4} />{g.cards.reduce((a, c) => a + needsYou(c), 0)} to approve</span>}</div>
               <ul className="grid gap-2 md:grid-cols-2">
                 {g.cards.map((c) => {
                   const s = statusLine(c, now);
@@ -84,10 +87,11 @@ export function Studio({ onOpen }: { onOpen(projectId: number, pipelineId: strin
                       <article onClick={() => setSelected(key(c))} data-testid="studio-card" data-project={c.project.name} data-pipeline={c.pipeline.id} data-tone={s.tone} aria-current={chosen ? key(chosen) === key(c) : false}
                         className={cn("cursor-pointer rounded-lg border bg-surface p-3 hover:border-muted", chosen && key(chosen) === key(c) ? "border-accent" : "border-border")}>
                         <div className="flex items-baseline gap-2"><span className="truncate text-sm font-semibold">{c.project.name}</span><span className="truncate text-xs text-muted">{c.pipeline.name}</span>
-                          {c.review.length > 0 && <CircleAlert size={14} className="ml-auto shrink-0 text-warn" aria-label="Approval needed" />}</div>
+                          {needsYou(c) > 0 && <CircleAlert size={14} className="ml-auto shrink-0 text-warn" aria-label="Approval needed" />}</div>
                         {c.request && <p className="mt-0.5 line-clamp-2 text-[11px] text-muted">{c.request}</p>}
                         <div className="mt-2 h-1.5 overflow-hidden rounded bg-surface-2" role="progressbar" aria-valuenow={progressPct(c)} aria-valuemin={0} aria-valuemax={100}><div className="h-full bg-ok" style={{ width: `${progressPct(c)}%` }} /></div>
                         <div className="mt-2"><Flow stages={c.stages} compact /></div>
+                        <ChildrenBlock card={c} onDone={() => undefined} toast={toast} />
                         <div className={cn("mt-2 text-xs", TONE[s.tone])} data-testid="studio-status">{s.text}</div>
                         <div className="mt-2 flex gap-2"><Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); onOpen(c.project.id, c.pipeline.id, c.review[0]); }} data-testid="studio-open">Open</Button></div>
                       </article>

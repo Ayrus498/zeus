@@ -17,6 +17,9 @@ describe("orchestrator feed", () => {
     expect(describeEvent({ type: "notice", level: "error", text: "x" })?.kind).toBe("error");
   });
 
+  it("shows the skills the engine chose for a phase", () => {
+    expect(describeEvent({ type: "skills_used", skills: [{ name: "Writing tests" }, { name: "Python project" }] })).toEqual({ kind: "notice", text: "skills: Writing tests, Python project" });
+  });
   it("merges streaming text into one line and keeps only the last 60 lines", () => {
     let feed = addToFeed([], { type: "token", text: "Hel" }, id);
     feed = addToFeed(feed, { type: "token", text: "lo" }, id);

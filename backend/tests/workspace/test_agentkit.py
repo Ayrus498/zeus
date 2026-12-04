@@ -6,6 +6,14 @@ from app.workspace.agentkit import KitError
 from app.workspace.zeusdir import zeus_home
 
 
+@pytest.fixture(autouse=True)
+def no_builtin_skills(monkeypatch, tmp_path_factory):
+    """These tests are about the skills a user and a project save; the ones that come with Zeus-Agent are tested in test_skills.py."""
+    from app.workspace import agentkit
+    monkeypatch.setattr(agentkit, "BUILTIN_DIR", tmp_path_factory.mktemp("nobuiltin"))
+
+
+
 def test_an_agent_round_trips_through_its_file(ws_dir):
     a = agentkit.save("agent", "project", str(ws_dir), "Code Reviewer", "Reviews a diff", "Be strict.\nCheck edge cases.", "qwen3:8b", ["read_file", "list_files"])
     assert a["slug"] == "code-reviewer" and a["scope"] == "project"

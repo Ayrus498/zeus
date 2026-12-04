@@ -58,6 +58,7 @@ def main() -> int:
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--fail-fast", action="store_true")
+    ap.add_argument("--only", default="", help="run only the cases whose title contains this text (a case that needs an earlier one to have run will fail)")
     a = ap.parse_args()
     out = Path(a.out)
     if os.environ.get("ZEUS_E2E") == "skip":
@@ -65,6 +66,8 @@ def main() -> int:
         write_reports([], out, {"when": time.strftime("%F %T"), "note": "skipped by ZEUS_E2E=skip"})
         return 0
     sel = [c for c in CASES if a.layer == "all" or a.layer == c.layer or (a.layer == "gui" and c.layer == "final")]
+    if a.only:
+        sel = [c for c in sel if a.only.lower() in c.title.lower()]
     need_gui = any(c.layer in ("gui", "final") for c in sel)
     pw = None
     if need_gui:

@@ -31,7 +31,7 @@ describe("dropping a card", () => {
   it("runs a stage dropped on In progress, unless it is blocked", () => {
     expect(moveFor(stage(2, "pending"), "progress")).toEqual({ kind: "run" });
     expect(moveFor(stage(6, "failed"), "progress")).toEqual({ kind: "run" });
-    expect(moveFor(stage(3, "pending", "Approve stage 2 (System design) first."), "progress")).toEqual({ kind: "none", why: "Approve stage 2 (System design) first." });
+    expect(moveFor(stage(3, "pending", "Approve System design first."), "progress")).toEqual({ kind: "none", why: "Approve System design first." });
   });
   it("approves a stage waiting for approval when it is dropped on Done", () => {
     expect(moveFor(stage(2, "review"), "done")).toEqual({ kind: "approve" });

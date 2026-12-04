@@ -108,8 +108,21 @@ class ProjectManager:
         pid = row["id"] if row else self.db.x("INSERT INTO projects(name,path,last_opened) VALUES(?,?,?)", ("No folder yet", str(config.SCRATCH_DIR.resolve()), now()))
         return self.get(pid)
 
+    def prune_missing(self) -> list[str]:
+        """Forget the projects whose folder is gone (deleted or moved): their conversations in the database go with them. The database is only an index of what is in the folders' `.zeus`, so
+        nothing is lost that was not already lost with the folder; open the folder again and its history is read back. Returns the names forgotten."""
+        gone = []
+        for r in self.db.q("SELECT id, name, path FROM projects"):
+            if not self.is_scratch(r["path"]) and not Path(r["path"]).is_dir():
+                for table in ("file_changes", "executions"):                       # (these two are not tied to the project by a foreign key)
+                    self.db.x(f"DELETE FROM {table} WHERE project_id=?", (r["id"],))
+                self.db.x("DELETE FROM projects WHERE id=?", (r["id"],))
+                gone.append(r["name"])
+        return gone
+
     def list(self, kind: str | None = None) -> list[dict]:
-        """The projects the user knows, newest first; `kind` ("chat" or "orchestrator") keeps one kind, None keeps both."""
+        """The projects the user knows, newest first; `kind` ("chat" or "orchestrator") keeps one kind, None keeps both. A project whose folder was deleted is forgotten first."""
+        self.prune_missing()
         rows = [r for r in self.db.q("SELECT * FROM projects ORDER BY last_opened DESC") if not self.is_scratch(r["path"]) and (kind is None or r["kind"] == kind)]   # the scratch project is not a project to the user
         for r in rows:
             r["exists"] = Path(r["path"]).is_dir()

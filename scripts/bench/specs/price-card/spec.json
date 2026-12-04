@@ -1,0 +1,2 @@
+{"id": "price-card", "title": "A price-card front-end component", "kind": "node", "template": "template", "hidden": "hidden", "hidden_dest": "hidden_tests",
+ "required_files": ["src/pricecard.mjs"], "requirements": [], "lint": false, "typecheck": false, "min_passed": 7, "test_command": "node --test"}

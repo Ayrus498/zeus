@@ -16,6 +16,7 @@ export function describe(ev: Record<string, any>): Omit<FeedLine, "id"> | null {
     case "tool_result": return ev.ok === false ? { kind: "error", text: `${ev.name} failed: ${String(ev.output ?? "").split("\n")[0].slice(0, 160)}` } : null;
     case "notice": return { kind: ev.level === "error" ? "error" : "notice", text: String(ev.text ?? "") };
     case "error": return { kind: "error", text: String(ev.message ?? "error") };
+    case "skills_used": return { kind: "notice", text: `skills: ${(ev.skills ?? []).map((s: { name: string }) => s.name).join(", ")}` };
     case "run_end": return { kind: "end", text: ev.status === "completed" ? "finished" : `ended: ${ev.status}` };
     default: return null;
   }

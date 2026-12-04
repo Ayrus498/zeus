@@ -45,7 +45,19 @@ def test_the_relevant_section_is_the_one_about_the_failure():
 
 def test_the_repair_prompt_carries_the_failure_the_file_and_the_spec():
     p = repair_prompt(1, "pytest -q", PYTEST_OUT, ["tests/test_app.py::test_add"], {"src/app.py": "def add(a,b): return a-b"}, "add returns the sum")
-    assert "REPAIR round 1 of 2" in p and "test_add" in p and "def add(a,b): return a-b" in p and "add returns the sum" in p and "smallest change" in p
+    assert "REPAIR round 1 (the loop repeats until the tests pass; it gives up after 12 rounds)" in p and "What was tried" not in p and "did NOT change" not in p and "test_add" in p and "def add(a,b): return a-b" in p and "add returns the sum" in p and "smallest change" in p
+
+
+def test_a_later_repair_is_told_what_was_tried_and_when_it_changed_nothing():
+    history = [{"round": 1, "failing": ["t::a", "t::b"], "changed": ["src/app.py"]}, {"round": 2, "failing": ["t::a", "t::b"], "changed": []}]
+    p = repair_prompt(3, "pytest -q", PYTEST_OUT, ["t::a", "t::b"], {}, "", history, stalled=1)
+    assert "What was tried in the earlier rounds" in p and "round 1: 2 test(s) failed (t::a, t::b); you changed src/app.py" in p and "round 2: 2 test(s) failed (t::a, t::b); you changed no file" in p
+    assert "did NOT change the result" in p and "must be different" in p
+
+
+def test_a_failure_is_the_same_when_the_same_tests_fail_the_same_way():
+    from app.orchestrator.repair import signature
+    assert signature("x", ["b", "a"]) == signature("y", ["a", "b"]) and signature("same tail", []) == signature("same tail", []) and signature("one", []) != signature("two", [])
 
 
 def test_change_requests_start_where_they_touch():
@@ -131,14 +143,14 @@ def test_a_change_request_picks_the_stage_updates_only_what_it_needs_and_retests
     v = orch.post(f"/api/orchestrator/{orch.pid}/change", json={"text": "fix the rounding bug in add"}).json()      # no stage given: a bug fix starts at the code
     assert [s["status"] for s in v["stages"]] == ["approved"] * 4 + ["stale"] * 3 and v["current_run"] != first_run
     changelog = (orch.p / "docs" / "CHANGELOG.md").read_text()
-    assert "fix the rounding bug" in changelog and "from stage 5" in changelog
+    assert "fix the rounding bug" in changelog and "Re-do from Implementation" in changelog
     for n in (5, 6, 7):
         v = run(orch, n)
         assert v["stages"][n - 1]["status"] == "review", v["stages"][n - 1]["reason"]
         approve(orch, n)
     after = {n: (orch.p / "docs" / f).read_text() for n, f in ((1, "01-srs.md"), (2, "02-system-spec.md"), (3, "03-hld.md"), (4, "04-lld.md"))}
     assert after == before                                                                         # nothing unrelated was touched
-    assert "Stage 5 (Implementation): updated" in (orch.p / "docs" / "CHANGELOG.md").read_text()
+    assert "Implementation: updated" in (orch.p / "docs" / "CHANGELOG.md").read_text()
     rep = orch.get(f"/api/orchestrator/{orch.pid}/runs/{v['current_run']}/report").json()
     assert rep["label"].startswith("change request") and [s["n"] for s in rep["stages"]] == [5, 6, 7] and rep["stages"][2]["outcome"] == "approved"
 

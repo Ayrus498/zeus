@@ -72,6 +72,7 @@ class SettingsUpdate(BaseModel):
     ollama_url: str | None = None
     default_model: str | None = None
     default_num_ctx: int | None = None
+    sandbox: str | None = None                  # "bwrap" (commands the Orchestrator runs are sandboxed: the default) or "off" (the gated runner, your decision)
 
 
 class KitItemIn(BaseModel):
@@ -84,6 +85,27 @@ class KitItemIn(BaseModel):
     model: str | None = None            # agents only
     tools: list[str] = []               # agents only
     overwrite: bool = False
+    triggers: list[str] = []            # skills only: words in a request that make Zeus-Agent use the skill
+    tags: list[str] = []                # skills only
+    applies_to: list[str] = []          # skills only: kinds of project (python, node, web...)
+
+
+class SkillDraftIn(BaseModel):
+    """Ask a local model to draft a skill."""
+    description: str = ""               # what the skill is for
+    project_id: int | None = None
+    session_id: int | None = None       # a conversation to learn the skill from
+    model: str | None = None            # the model that writes it (the conversation's or the default one when blank)
+
+
+class SkillSettingsIn(BaseModel):
+    auto_skills: bool | None = None    # choose skills for each request automatically
+    learning: bool | None = None       # learn from finished work in the background: memory and skills (agents/learning.py)
+
+
+class MemoryTargetBody(BaseModel):
+    text: str = ""                      # the whole store (entries separated by a line with §)
+    note: str = ""                      # or one entry to add
 
 
 class OrchSetup(BaseModel):
@@ -93,8 +115,29 @@ class OrchSetup(BaseModel):
     auto_proceed: bool | None = None                           # true: approve each finished stage and start the next one by itself; false: wait for your approval
 
 
-class OrchWorkspace(BaseModel):
-    path: str = Field(..., min_length=1, max_length=1000)        # the folder that holds the Orchestrator's projects
+class OrchPromptIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=12000)      # what the user typed in the one prompt box
+    stage: int | None = Field(None, ge=1, le=7)                 # the phase selected on the page (feedback is about it)
+    intent: str | None = Field(None, pattern="^(request|feedback|change|debug)$")   # the page already knows (a failed Launch is a debug report): no need to ask a model
+
+
+class OrchObsidianIn(BaseModel):
+    file: str | None = Field(None, max_length=300)              # a note inside docs/ to open (default: the docs folder as a vault)
+
+
+class OrchDebugIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=12000)       # the error, log or concern the user reports
+
+
+class OrchDeploySet(BaseModel):
+    command: str = Field(..., min_length=1, max_length=300)      # the command that deploys the project (run in a terminal window from the project folder)
+
+
+class OrchLaunchSet(BaseModel):
+    kind: str | None = None             # web | static | terminal | desktop (blank: as found)
+    command: str | None = Field(None, max_length=300)
+    port: int | None = Field(None, ge=1, le=65535)
+    reset: bool = False                 # forget what was set: use what is found in the project
 
 
 class OrchPipeline(BaseModel):
@@ -102,9 +145,9 @@ class OrchPipeline(BaseModel):
 
 
 class OrchProject(BaseModel):
-    workspace: str | None = Field(None, max_length=1000)         # which workspace folder a new project goes in (the first one when blank)
-    name: str | None = Field(None, max_length=120)               # create a new project folder with this name in the workspace...
-    path: str | None = Field(None, max_length=1000)              # ...or open this folder (inside the workspace) as an Orchestrator project
+    parent: str | None = Field(None, max_length=1000)            # the folder a new project is created in (any folder you can write to)
+    name: str | None = Field(None, max_length=120)               # create a new project folder with this name in `parent`...
+    path: str | None = Field(None, max_length=1000)              # ...or open this folder, from any location, as an Orchestrator project
 
 
 class OrchDoc(BaseModel):

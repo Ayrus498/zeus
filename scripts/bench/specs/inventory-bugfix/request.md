@@ -1,0 +1,1 @@
+This repository is a tiny stock keeper (`src/inventory.py`, described in README.md). The test `tests/test_inventory.py::test_remove_more_than_in_stock_raises_and_keeps_stock` fails. Find the cause and fix the CODE so that the behaviour in README.md holds. Do not edit or delete the existing tests (you may add tests). Keep everything that already works working.

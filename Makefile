@@ -3,12 +3,13 @@
 PY      ?= backend/.venv/bin/python
 TAG     ?=
 
-.PHONY: help setup test backend-test frontend-test e2e deb release clean distclean
+.PHONY: help setup test backend-test frontend-test e2e bench-orchestrator deb release clean distclean
 
 help:
 	@echo "make setup        backend venv + frontend dependencies"
 	@echo "make test         backend pytest, frontend vitest and typecheck"
 	@echo "make e2e          end-to-end suite (GUI in Chromium, CLI in a pty)"
+	@echo "make bench-orchestrator MODELS=a,b SPECS=x,y RUNS=3   real-model benchmark of the Orchestrator (needs Ollama; slow)"
 	@echo "make deb          tests, UI build and the .deb for the stored VERSION"
 	@echo "make release TAG=subrelease|mainrelease   bump VERSION, then build"
 	@echo "make clean        remove build/, dist/e2e-report, frontend/dist"
@@ -32,6 +33,9 @@ test: backend-test frontend-test
 
 e2e:
 	$(PY) scripts/e2e/run.py --out dist/e2e-report
+
+bench-orchestrator: backend/.venv/bin/python
+	$(PY) scripts/bench/run.py --models "$(MODELS)" --specs "$(SPECS)" --runs $(or $(RUNS),3)
 
 deb: backend/.venv/bin/python
 	packaging/build-deb.sh

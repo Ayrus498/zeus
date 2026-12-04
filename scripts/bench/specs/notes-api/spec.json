@@ -1,0 +1,1 @@
+{"id": "notes-api", "title": "A small FastAPI notes endpoint with SQLite", "kind": "python", "template": "template", "hidden": "hidden", "hidden_dest": "hidden_tests", "required_files": ["src/notes_api/main.py"], "requirements": ["pytest", "fastapi", "httpx"], "lint": true, "typecheck": true, "min_passed": 7, "test_command": "python3 -m pytest -q"}

@@ -1,3 +1,10 @@
+---
+title: "Agent orchestration"
+aliases: ["ORCHESTRATION"]
+tags: [zeus, zeus/process]
+updated: 2026-12-04
+---
+
 # Agent orchestration
 
 The orchestrator (A0) turns a request from the repository owner into verified, reviewed, documented changes by routing work to
@@ -45,7 +52,7 @@ Small fixes may collapse stages (for example Requirements and Design into one no
 
 ## 3. Gates
 
-| Gate | Checked by | Pass condition (commands in [TESTING.md](TESTING.md)) |
+| Gate | Checked by | Pass condition (commands in [Testing](TESTING.md)) |
 |---|---|---|
 | G0 Intake | A0 | the request, its scope and any ambiguity are written down; open questions are asked of the owner, not guessed |
 | G1 Requirements | A1 | every requirement has an id, a testable acceptance criterion and an owner agent |
@@ -109,10 +116,11 @@ Agents run in parallel only when their file sets do not overlap.
 | Docs | `README.md`, `docs/**`, `RELEASE_NOTES.md`, `DEVELOPMENT_STATUS.md` | A10 | all |
 
 Rules:
+* Inside one project the same rule is enforced by code, not by an agent's judgment: a child pipeline of the Orchestrator declares a write set, the backend's lock manager refuses to run two children whose write sets overlap, and the tool engine refuses a write outside the set (FR-20, [Zeus-Agent architecture](../ARCHITECTURE.md)). Children that run side by side use separate git worktrees, and their merge is an owner approval point (§6): nothing is committed to the owner's branch or pushed without it.
 * Shared contracts (the WebSocket event names, REST shapes, the `AgentSpec` interface) change only through A2's design note, and
   all consumers update in the same work item.
 * Two agents never edit the same file at once; if a change needs it, A0 serialises the work.
-* Version numbers live in several files (see [DEVELOPMENT.md](DEVELOPMENT.md#8-release-checklist)); only A10 changes them, in one commit.
+* Version numbers live in several files (see [Development](DEVELOPMENT.md#8-release-checklist)); only A10 changes them, in one commit.
 
 ## 6. Human approval points
 

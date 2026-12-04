@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import AsyncIterator
 
 import httpx
@@ -11,6 +12,15 @@ from ..base import ConnectorError
 
 class OllamaError(ConnectorError):
     pass
+
+
+def read_timeout() -> float:
+    """Seconds Zeus-Agent waits for the next piece of an answer before giving up (ZEUS_MODEL_TIMEOUT, default 30 minutes). A large model on a CPU or a small GPU can take many minutes to read a
+    long prompt before its first word, and a timeout that is too short fails a stage that would have worked."""
+    try:
+        return max(30.0, float(os.environ.get("ZEUS_MODEL_TIMEOUT", "1800")))
+    except ValueError:
+        return 1800.0
 
 
 class OllamaProvider:
@@ -197,18 +207,29 @@ class OllamaProvider:
             body["options"]["num_ctx"] = num_ctx
         if think is not None:
             body["think"] = think
-        async with httpx.AsyncClient(base_url=self.base_url, timeout=httpx.Timeout(600.0, connect=5.0)) as c:
-            async with c.stream("POST", "/api/chat", json=body) as r:
-                if r.status_code != 200:
-                    text = (await r.aread()).decode(errors="replace")
-                    try:
-                        text = json.loads(text).get("error", text)
-                    except Exception:
-                        pass
-                    raise OllamaError(f"Ollama error {r.status_code}: {text}")
-                async for line in r.aiter_lines():
-                    if line.strip():
-                        j = json.loads(line)
-                        if "error" in j:
-                            raise OllamaError(j["error"])
-                        yield j
+        wait = read_timeout()
+        try:
+            async with httpx.AsyncClient(base_url=self.base_url, timeout=httpx.Timeout(wait, connect=5.0)) as c:
+                async for j in self._stream(c, body):
+                    yield j
+        except httpx.TimeoutException as e:
+            raise OllamaError(f"The model did not answer within {int(wait // 60) or 1} minute(s) ({type(e).__name__}). It may be too large or too slow for this prompt on this machine, or still loading: "
+                              f"try a smaller model or a smaller context, or raise ZEUS_MODEL_TIMEOUT (seconds) and try again.") from e
+        except httpx.ConnectError as e:
+            raise OllamaError(f"Ollama is not reachable at {self.base_url} ({e}). Start it and try again.") from e
+
+    async def _stream(self, c, body):
+        async with c.stream("POST", "/api/chat", json=body) as r:
+            if r.status_code != 200:
+                text = (await r.aread()).decode(errors="replace")
+                try:
+                    text = json.loads(text).get("error", text)
+                except Exception:
+                    pass
+                raise OllamaError(f"Ollama error {r.status_code}: {text}")
+            async for line in r.aiter_lines():
+                if line.strip():
+                    j = json.loads(line)
+                    if "error" in j:
+                        raise OllamaError(j["error"])
+                    yield j

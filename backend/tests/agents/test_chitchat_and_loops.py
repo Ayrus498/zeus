@@ -119,3 +119,22 @@ async def test_the_nudges_tell_the_model_what_the_tool_actually_answered(harness
     h, prov = await run(harness, db, [same, same, same, same, {"content": "The folder is empty."}], "look around")
     assert "The result was: '(empty directory)'" in prov.last[2]                                     # the nudge after the second identical call
     assert "The last result was: '(empty directory)'" in prov.last[-1]                               # and the one before the plain-words turn
+
+
+async def test_two_failed_writes_to_a_file_get_the_exact_way_to_do_it_and_four_end_the_run(harness, db, ws_dir):
+    (ws_dir / "doc.md").write_text("# T\nreal line\n")
+    bad = {"tool_calls": [call("edit_file", path="doc.md", old_str="a line that is not in the file at all, nothing like it", new_str="x")]}
+    h, prov = await run(harness, db, [{"tool_calls": [call("edit_file", path="doc.md", old_str=f"nothing like it {i}, completely different words", new_str="x")]} for i in range(8)], "change doc.md")
+    assert "Do not edit it in pieces again" in prov.last[2] and "overwrite true" in prov.last[2]                  # the third request carries it
+    errors = [e["message"] for e in h.events if e["type"] == "error"]
+    assert errors and "could not be changed after 4 tries" in errors[0] and h.events[-1] == {"type": "run_end", "status": "loop_detected"}
+    assert (ws_dir / "doc.md").read_text() == "# T\nreal line\n" and len([e for e in h.events if e["type"] == "tool_call"]) == 4        # it did not go round for ever
+    assert bad
+
+
+async def test_a_write_that_works_after_a_failure_resets_the_count(harness, db, ws_dir):
+    (ws_dir / "doc.md").write_text("# T\nreal line\n")
+    turns = [{"tool_calls": [call("edit_file", path="doc.md", old_str="zzz nothing like it", new_str="x")]}, {"tool_calls": [call("edit_file", path="doc.md", old_str="real line", new_str="better line")]},
+             {"tool_calls": [call("edit_file", path="doc.md", old_str="zzz again nothing like it", new_str="x")]}, {"content": "done"}]
+    h, prov = await run(harness, db, turns, "change doc.md")
+    assert h.events[-1] == {"type": "run_end", "status": "completed"} and "better line" in (ws_dir / "doc.md").read_text()

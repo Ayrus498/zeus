@@ -1,4 +1,4 @@
-import type { UsageSessionRow, UsageTurn } from "../../services/types";
+import type { UsageModel, UsageSessionRow, UsageTurn } from "../../services/types";
 
 /** 340 -> "340 ms", 2340 -> "2.34 s", 83000 -> "1m 23s". */
 export function fmtMs(ms?: number | null): string {
@@ -38,7 +38,23 @@ export function niceMax(v: number): number {
 /** The picker's label for a conversation: "title · folder · 1,234 tokens" (a conversation with no folder has no folder part). */
 export function sessionLabel(s: UsageSessionRow): string {
   const t = s.title === "New session" ? (s.has_folder ? "New session" : "New chat") : s.title;
-  return [t, s.project, `${fmtTok(s.input_tokens + s.output_tokens)} tokens`].filter(Boolean).join(" · ");
+  return [t, s.project, `${fmtTok(s.input_tokens + s.output_tokens)} tokens`, modelsText(s.models)].filter(Boolean).join(" · ");
+}
+
+/** The models that generated a conversation, most used first ("qwen3:8b, llama3.2:3b"); "" when no call is recorded. */
+export function modelsText(models: UsageModel[] | undefined): string {
+  return (models ?? []).map((m) => m.model ?? "unknown model").join(", ");
+}
+
+/** The models of a list of calls (for a usage file that was exported by a version that did not list them): most calls first. */
+export function modelsOf(turns: { model: string | null; prompt_tokens: number; completion_tokens: number }[]): UsageModel[] {
+  const by = new Map<string | null, UsageModel>();
+  for (const t of turns) {
+    const m = by.get(t.model) ?? { model: t.model, calls: 0, input: 0, output: 0 };
+    m.calls += 1; m.input += t.prompt_tokens; m.output += t.completion_tokens;
+    by.set(t.model, m);
+  }
+  return [...by.values()].sort((a, b) => b.calls - a.calls);
 }
 
 /** The newest `n` items (the charts show the last 200 calls: more would be unreadable and slow). */

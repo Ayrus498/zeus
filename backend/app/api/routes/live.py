@@ -43,6 +43,26 @@ def router(ctx) -> APIRouter:
             return True
 
         ctx.workspace = use_workspace
+
+        def save_skill(scope: str, name: str, description: str, instructions: str, triggers: str = "", tags: str = "", applies_to: str = "") -> dict:
+            """The save_skill tool: the agent keeps a skill it wrote (in the project's .zeus, or for every project)."""
+            try:
+                return agentkit.save("skill", scope, None if ctx.project.get("scratch") else ctx.project["path"], name, description, instructions,
+                                     triggers=agentkit.as_list(triggers), tags=agentkit.as_list(tags), applies_to=agentkit.as_list(applies_to))
+            except agentkit.KitError as e:
+                raise ValueError(str(e))
+
+        ctx.skill_saver = save_skill
+
+        def patch_skill(name: str, old: str, new: str) -> dict:
+            """The skill_patch tool: improve a skill that exists."""
+            try:
+                return agentkit.patch_skill(None if ctx.project.get("scratch") else ctx.project["path"], name, old, new)
+            except agentkit.KitError as e:
+                raise ValueError(str(e))
+
+        ctx.skill_patcher = patch_skill
+        ctx.ask = lambda questions: rt.ask(questions, ctx.agent, proj.get("name", ""))
         ctx.skills = lambda: agentkit.list_skills(None if ctx.project.get("scratch") else ctx.project["path"])
         return ctx
 

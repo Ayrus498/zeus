@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS sessions(
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   title TEXT NOT NULL, model TEXT, num_ctx INTEGER, created REAL NOT NULL, updated REAL NOT NULL,
   input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, uid TEXT, last_model TEXT, engine TEXT,
-  summary TEXT, summary_msgs INTEGER NOT NULL DEFAULT 0, summary_updated REAL);
+  summary TEXT, summary_msgs INTEGER NOT NULL DEFAULT 0, summary_updated REAL, scope TEXT NOT NULL DEFAULT 'chat');
 CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   agent TEXT NOT NULL DEFAULT 'coder', role TEXT NOT NULL, content TEXT NOT NULL DEFAULT '',
@@ -75,6 +75,8 @@ class Database:
             c.execute("ALTER TABLE sessions ADD COLUMN engine TEXT")
         if "agent" not in cols:
             c.execute("ALTER TABLE sessions ADD COLUMN agent TEXT")            # the slug of the agent (persona) the chat started with, see workspace/agentkit.py
+        if "scope" not in cols:
+            c.execute("ALTER TABLE sessions ADD COLUMN scope TEXT NOT NULL DEFAULT 'chat'")      # 'chat' or 'orchestrator': which folder of .zeus the conversation is kept in (workspace/layout.py)
         for col, ddl in (("summary", "TEXT"), ("summary_msgs", "INTEGER NOT NULL DEFAULT 0"), ("summary_updated", "REAL")):
             if col not in cols:
                 c.execute(f"ALTER TABLE sessions ADD COLUMN {col} {ddl}")

@@ -1,0 +1,1 @@
+{"id": "intervals-lib", "title": "An interval-arithmetic library", "kind": "python", "template": "template", "hidden": "hidden", "hidden_dest": "hidden_tests", "required_files": ["src/intervals.py"], "requirements": ["pytest"], "lint": true, "typecheck": true, "min_passed": 8, "test_command": "python3 -m pytest -q"}

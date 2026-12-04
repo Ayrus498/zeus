@@ -1,0 +1,7 @@
+{
+  "chosen": "2026-12-03",
+  "cell_pass_rate": 0.3333,
+  "model_pass_rate": 0.15,
+  "median_time_ratio": 0.5,
+  "note": "Chosen after the first full run; change it only with a note here."
+}

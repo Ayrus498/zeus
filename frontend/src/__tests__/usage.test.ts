@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cumulativeTokens, fmtAxis, fmtMs, fmtSpeed, fmtTok, lastN, niceMax, sessionLabel, timeBreakdown } from "../features/usage/format";
+import { cumulativeTokens, fmtAxis, fmtMs, fmtSpeed, fmtTok, lastN, modelsOf, modelsText, niceMax, sessionLabel, timeBreakdown } from "../features/usage/format";
 import { usageQuery } from "../features/usage/openUsageWindow";
 import type { UsageSessionRow, UsageTurn } from "../services/types";
 
@@ -82,5 +82,17 @@ describe("usageQuery", () => {
     expect(usageQuery()).toBe("?window=usage");
     expect(usageQuery(null)).toBe("?window=usage");
     expect(usageQuery(42)).toBe("?window=usage&session=42");
+  });
+});
+
+describe("the models that generated a conversation", () => {
+  const t = (model: string | null, i: number, o: number) => ({ model, prompt_tokens: i, completion_tokens: o });
+  it("counts each model's responses and tokens, most used first", () => {
+    expect(modelsOf([t("a", 10, 1), t("b", 5, 2), t("a", 20, 3), t(null, 1, 1)])).toEqual([{ model: "a", calls: 2, input: 30, output: 4 }, { model: "b", calls: 1, input: 5, output: 2 }, { model: null, calls: 1, input: 1, output: 1 }]);
+    expect(modelsOf([])).toEqual([]);
+  });
+  it("names them in the picker and the list", () => {
+    expect(modelsText([{ model: "qwen3:8b", calls: 3, input: 1, output: 1 }, { model: null, calls: 1, input: 1, output: 1 }])).toBe("qwen3:8b, unknown model");
+    expect(modelsText(undefined)).toBe("");
   });
 });

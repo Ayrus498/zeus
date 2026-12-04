@@ -189,10 +189,12 @@ def test_missions_endpoint_and_zeus_folder_round_trip(client, tmp_path):
     assert got[0]["title"] == "Todo" and got[0]["criteria"][0]["met"] is True and got[0]["plan"] == {"model": "m"} and got[0]["log"] == [{"round": 1}]
     assert client.get("/api/sessions/9999/missions").status_code == 404
     client.app.state.zfiles.write_session(sid)
+    path = client.get("/api/projects").json()[0]["path"]
     from fastapi.testclient import TestClient
     from app.api.main import create_app
-    c2 = TestClient(create_app(str(tmp_path / "fresh.db")))                      # lost database: everything comes back from .zeus
-    p2 = c2.get("/api/projects").json()[0]["id"]
+    c2 = TestClient(create_app(str(tmp_path / "fresh.db")))                      # lost database: opening the folder again brings everything back from its .zeus
+    assert c2.get("/api/projects").json() == []                                  # (~/.zeus does not list projects: the folders know their own history)
+    p2 = c2.post("/api/projects", json={"path": path}).json()["id"]
     s2 = c2.get(f"/api/sessions?project_id={p2}").json()[0]["id"]
     m2 = c2.get(f"/api/sessions/{s2}/missions").json()
     assert len(m2) == 1 and m2[0]["status"] == "accepted" and m2[0]["round"] == 2 and m2[0]["criteria"][0]["text"] == "works"

@@ -30,6 +30,12 @@ def build_home(tmp_path):
         (p / ".zeus/.gitignore").write_text("*\n")
     (z / "settings.json").write_text(json.dumps({"projects": [{"path": str(proj1), "name": "proj1"}]}))
     (z / "state.json").write_text("{}")
+    (z / "skills/my-skill").mkdir(parents=True)                                              # the tool's own folder: its skills, notes about the user and chats with no folder
+    (z / "skills/my-skill/SKILL.md").write_text("a skill")
+    (z / "memories").mkdir()
+    (z / "memories/USER.md").write_text("likes tabs")
+    (z / "chat" / ("a" * 32)).mkdir(parents=True)
+    (z / "chat" / ("a" * 32) / "session.json").write_text("{}")
     con = sqlite3.connect(data / "zeus.db")
     con.execute("CREATE TABLE projects(id INTEGER PRIMARY KEY, name TEXT, path TEXT)")
     con.execute("INSERT INTO projects(name,path) VALUES('proj2', ?)", (str(proj2),))
@@ -92,14 +98,14 @@ def test_everything_that_is_not_zeus_agents_survives(tmp_path, capsys):
     assert (home / "Documents/own.txt").read_bytes() == b"mine"                            # a file of the user's own
 
 
-def test_files_of_the_user_next_to_zeus_agents_are_kept(tmp_path, capsys):
+def test_the_tools_own_folder_goes_whole_and_files_next_to_the_database_are_kept(tmp_path, capsys):
     home, proj1, _ = build_home(tmp_path)
-    (home / ".zeus/extra.txt").write_text("mine")
     (home / ".local/share/zeus/tools").mkdir()
     (home / ".local/share/zeus/tools/my-script").write_text("a program the user put here")
     run_main(home, capsys=capsys)
-    assert (home / ".zeus/extra.txt").exists() and (home / ".local/share/zeus/tools/my-script").exists()
-    assert not (home / ".zeus/settings.json").exists()
+    assert not (home / ".zeus").exists()                                                      # settings, skills, notes about the user and chats with no folder: all of ~/.zeus
+    assert (home / ".local/share/zeus/tools/my-script").exists()                              # (the data folder only loses what Zeus-Agent made there)
+    assert (proj1 / ".zeus/memory.md").exists() and (proj1 / ".zeus/sessions/abc.json").exists()      # and a project's own .zeus is never touched
 
 
 def test_the_user_can_keep_their_data(tmp_path, capsys):
@@ -116,7 +122,7 @@ def test_dry_run_lists_and_removes_nothing(tmp_path, capsys):
     home, proj1, _ = build_home(tmp_path)
     before = sorted(str(p) for p in tmp_path.rglob("*"))
     rc, out = run_main(home, "--dry-run", capsys=capsys)
-    assert rc == 0 and "would remove" in out.out and "would free" in out.out and str(home / ".zeus/settings.json") in out.out
+    assert rc == 0 and "would remove" in out.out and "would free" in out.out and f"would remove {home / '.zeus'}/" in out.out
     assert str(proj1) not in out.out                                                      # nothing inside a project is even listed
     assert sorted(str(p) for p in tmp_path.rglob("*")) == before
 
@@ -206,3 +212,20 @@ def test_it_only_imports_the_standard_library():
     tree = ast.parse(Path(cleanup.__file__).read_text())
     mods = {n.names[0].name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import)} | {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module and n.level == 0}
     assert mods <= {"argparse", "os", "shutil", "sys", "pathlib", "__future__"}      # it runs with the system python while a package is being removed
+
+
+def test_reset_lists_the_event_logs_of_a_folder_and_of_a_chat_without_one(tmp_path):
+    from app.maintenance.reset import folderless_files, project_files
+    z = tmp_path / "p" / ".zeus"
+    (z / "chat" / "events").mkdir(parents=True)
+    (z / "orchestrator" / "events").mkdir(parents=True)
+    for f in (z / "chat" / "events" / "a.jsonl", z / "chat" / "events" / "a.000001.jsonl", z / "orchestrator" / "events" / "b.jsonl"):
+        f.write_text("{}\n")
+    (z / "chat" / "events" / "keep.txt").write_text("not a log")
+    names = sorted(f.name for f in project_files(str(tmp_path / "p")))
+    assert names == ["a.000001.jsonl", "a.jsonl", "b.jsonl"]
+    home = tmp_path / "home"
+    (home / "chat" / "u1").mkdir(parents=True)
+    (home / "chat" / "u1" / "events.jsonl").write_text("{}\n")
+    (home / "chat" / "u1" / "events.000001.jsonl").write_text("{}\n")
+    assert sorted(f.name for f in folderless_files(home)) == ["events.000001.jsonl", "events.jsonl"]

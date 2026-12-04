@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import re
 import time
@@ -12,12 +14,17 @@ import time
 from ..core.config import MAX_AGENT_STEPS
 from ..core.database import Database, now
 from ..memory import project_memory as memory
+from ..memory import user_memory
+from ..workspace import skillselect
 from ..modelconnectors.base import Connector, ConnectorError
 from ..toolchain.engine import ToolContext, ToolEngine, ollama_tools
-from .prompts import CHAT_PROMPT, NO_FOLDER_NOTE, SYSTEM_PROMPT
+from . import learning
+from ..toolchain import orchestration as orch
+from .prompts import BASE_PROMPT, CHAT_PROMPT, NO_FOLDER_NOTE, SUBAGENT_NOTE, SYSTEM_PROMPT
 from .usagelog import UsageLog
 from ..memory import summary as summary_mod
 from .modelprefs import Prefs, build_prefs, est_tokens, plan_context, prepare_messages
+from .trimming import trim_to_budget
 from .rescue import find_printed_file, find_printed_files
 from .intent import is_chitchat
 from .router import AUTO
@@ -27,6 +34,8 @@ from ..toolchain.toolparse import extract_tool_calls, looks_fabricated_tool_outp
 class AgentSpec:
     def __init__(self, name="coder", system_prompt=SYSTEM_PROMPT, tools=None, persona="", skills_note="", allowed=None):
         self.name, self.system_prompt = name, system_prompt
+        self.chosen_skills = ""                # the instructions of the skills picked for this request (see workspace/skillselect.py)
+        self.preset_skills: list[dict] | None = None   # skills a caller chose itself (the Orchestrator picks them per phase): used instead of choosing from the request
         self.tools = tools if tools is not None else ollama_tools()
         self.persona = persona                 # an agent's own instructions: added to every reply
         self.skills_note = skills_note         # which skills exist: only added when the reply may call tools
@@ -40,6 +49,7 @@ class AgentEngine:
     def __init__(self, db: Database, provider: Connector, tools: ToolEngine):
         self.db, self.provider, self.tools = db, provider, tools
         self.usagelog = UsageLog(db)
+        self.background: set = set()           # learning reviews running after an answer
 
     router = None      # optional AutoRouter; enables model == 'auto'
 
@@ -47,7 +57,8 @@ class AgentEngine:
         rows = self.db.q("SELECT * FROM messages WHERE session_id=? ORDER BY id", (session_id,))
         scratch = bool(project.get("scratch"))
         sys_prompt = (CHAT_PROMPT if no_tools else spec.system_prompt).format(path="(no folder chosen yet)" if scratch else project["path"], name="(none)" if scratch else project["name"])
-        sys_prompt += spec.persona + ("" if no_tools else spec.skills_note)
+        sys_prompt += spec.persona + ("" if no_tools else spec.skills_note) + spec.chosen_skills
+        sys_prompt += user_memory.prompt_block("user") + user_memory.prompt_block("notes")        # what is remembered about you and across projects
         if scratch:
             sys_prompt += NO_FOLDER_NOTE.format(workspace=project.get("workspace") or "(created on first use)")
         else:
@@ -170,8 +181,13 @@ class AgentEngine:
             model, tools_on, session = chosen
             if tools_on and is_chitchat(user_text):          # "HI" needs an answer, not a project inspection (small models answer it with list_files)
                 tools_on = False
-            res = await self.loop(ctx, session, spec, model, tools_on, user_text)
+            await self.choose_skills(ctx, spec, user_text)
+            res = await self.loop(ctx, session, spec, model, tools_on, user_text, require_action=bool(getattr(ctx, "require_action", False)), action_hint=str(getattr(ctx, "action_hint", "")))
             await emit({"type": "run_end", "status": res["status"]})
+            if res["status"] == "completed" and tools_on and ctx.depth == 0:
+                task = asyncio.create_task(learning.review(self, ctx, session, model, user_text))      # the closed learning loop, in the background: the answer is not held up by it,
+                self.background.add(task)                                                          # and what was learned is kept for next time
+                task.add_done_callback(self.background.discard)
         except ConnectorError as e:
             await emit({"type": "error", "message": str(e)})
             await emit({"type": "run_end", "status": "error"})
@@ -179,6 +195,28 @@ class AgentEngine:
             await emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
             await emit({"type": "run_end", "status": "error"})
             raise
+
+    async def choose_skills(self, ctx: ToolContext, spec: AgentSpec, user_text: str) -> list[dict]:
+        """Pick the skills that fit this request and the project (workspace/skillselect.py) and put their instructions in the prompt for this run; the pages are told which and why.
+        Off with the setting `auto_skills` = off; not done for small talk or when the user applied a skill by name."""
+        spec.chosen_skills = ""
+        if spec.preset_skills is not None:
+            if spec.preset_skills:
+                spec.chosen_skills = skillselect.render_block(spec.preset_skills)
+                await ctx.emit({"type": "skills_used", "skills": skillselect.summary(spec.preset_skills)})
+            return spec.preset_skills
+        if self.db.get_setting("auto_skills") == "off" or is_chitchat(user_text) or user_text.startswith("[Skill:") or not ctx.skills:
+            return []
+        try:
+            skills = ctx.skills()
+            path = None if ctx.project.get("scratch") else ctx.project.get("path")
+            picked = skillselect.select(skills, user_text[:3000], path)                       # (the start of a long request says what it is about)
+        except Exception:  # noqa: BLE001 - choosing skills is a help; it must never stop a request
+            return []
+        if picked:
+            spec.chosen_skills = skillselect.render_block(picked)
+            await ctx.emit({"type": "skills_used", "skills": skillselect.summary(picked)})
+        return picked
 
     # ------------------------------------------------------------------ the agent loop (one "round")
     async def loop(self, ctx: ToolContext, session: dict, spec: AgentSpec, model: str, tools_on: bool, user_text: str,
@@ -190,11 +228,15 @@ class AgentEngine:
         prefs = await self.prefs(model, role)
         mmax = prefs.context_length
         recent: list[str] = []
+        ctx.allowed = spec.allowed
+        if ctx.depth == 0:
+            ctx.delegate = lambda tasks: self._delegate(ctx, session, model, tasks)          # delegate_task: isolated subagents of this run
         malformed, nudge, wrote, last_text, steps, noted = 0, None, False, "", 0, set()
         denied = False                        # the user refused something: never push the model to retry it
         compact_failed = False
         last_result: tuple[str, str] | None = None
         forced_text = False                   # after a repetition loop: one last turn that must answer in words
+        wfail: dict[str, int] = {}            # file -> how many writes to it failed in a row (create_file / edit_file)
         acted, act_nudges = False, 0          # `acted`: a file was written or a command ran (reading and listing do not count)
         for step in range(step_limit):
             steps += 1
@@ -212,12 +254,23 @@ class AgentEngine:
                 msgs.append({"role": "user", "content": nudge})
                 nudge = None
             native = tools_on and prefs.native_tools
-            msgs = prepare_messages(msgs, prefs, tools_on)
+            raw = msgs
+            msgs = prepare_messages(raw, prefs, tools_on)
             num_ctx, ctx_note = plan_context(msgs, session.get("num_ctx"), mmax)
+            if int((est_tokens(msgs) + 2048) * 1.15) > num_ctx:                      # still too long for the biggest window this model has: trim by token budget, keeping the task, the latest steps and a digest of the rest
+                overhead = est_tokens(msgs) - est_tokens(raw)                          # (what prepare_messages adds: the tool protocol, the folded system prompt) - trimming happens BEFORE it, on the real messages
+                trimmed, tr = trim_to_budget(raw, int(num_ctx / 1.15) - 2048 - max(0, overhead))
+                if tr["shortened"] or tr["dropped"]:
+                    msgs = prepare_messages(trimmed, prefs, tools_on)
+                    await emit({"type": "context_trimmed", "agent": spec.name, "window": num_ctx, **tr})
+                    ctx_note = f"The run is longer than this model's {num_ctx // 1024}K window: trimmed it from ~{tr['before']:,} to ~{tr['after']:,} tokens ({tr['dropped']} oldest step(s) summarised in one line each, {tr['shortened']} shortened)."
             if ctx_note and num_ctx not in noted:               # once per window size, not on every step as the estimate creeps up
                 noted.add(num_ctx)
                 await emit({"type": "notice", "level": "info", "text": ctx_note})
             content, native_calls, usage = "", [], None
+            await emit({"type": "model_request", "agent": spec.name, "model": model, "messages": len(msgs), "tokens_estimate": est_tokens(msgs), "num_ctx": num_ctx, "tools": bool(native),
+                        "prompt_sha256": hashlib.sha256(json.dumps(msgs, sort_keys=True, default=str).encode("utf-8", "replace")).hexdigest(),
+                        **({"prompt": msgs} if self.db.get_setting("event_trace") == "on" else {})})            # (trace mode: the whole prompt is kept, for golden traces and debugging)
             await emit({"type": "model_loading", "model": model})
             first = True
             t_start, t_first = time.monotonic(), None                      # (for the Token usage window: how long the first token and the whole answer took)
@@ -316,19 +369,33 @@ class AgentEngine:
                 await emit({"type": "tool_call", "name": name, "args": args})
                 wrote = wrote or name in ("create_file", "edit_file")
                 if spec.allowed is not None and name not in spec.allowed:
-                    res = {"ok": False, "output": f"Blocked: the tool '{name}' is not available to this agent."}
+                    res = {"ok": False, "output": f"Blocked: the tool '{name}' is not available to this agent. Tools you can call: {', '.join(sorted(spec.allowed))}."}
                 elif stuck:
                     res = {"ok": False, "output": "You have repeated the same tool call several times without progress. Stop and summarize for the user what is blocking you."}
                 else:
                     res = await self.tools.execute(ctx, name, args)
                     refused = res["output"].startswith(("Permission denied", "Blocked", "Invalid tool call", "unknown tool"))
                     # a command that ran and failed (e.g. a failing test run) is still work done; a refused or invalid call is not
-                    acted = acted or (name in ("create_file", "edit_file", "delete_file", "run_command") and not refused)
+                    acted = acted or (name in ("create_file", "edit_file", "delete_file", "run_command", "execute_code") and not refused)
+                    st = ctx.stats
+                    st["calls"] += 1
+                    st["failed"] += 0 if res["ok"] else 1
+                    st["recovered"] = st["recovered"] or (res["ok"] and st["failed"] > 0 and name in ("run_command", "execute_code", "edit_file", "create_file"))
                     denied = denied or res["output"].startswith(("Permission denied", "Blocked"))
                 await emit({"type": "tool_result", "name": name, "ok": res["ok"], "output": res["output"][:4000]})
+                if name in ("create_file", "edit_file") and isinstance(args, dict) and args.get("path") and not stuck:
+                    wf = str(args["path"])
+                    wfail[wf] = 0 if res["ok"] else wfail.get(wf, 0) + 1
                 self._save(sid, spec.name, "tool", res["output"], tool_name=name)
                 if not stuck:                                   # remember what the tool really answered, not the guard's own message
                     last_result = (name, res["output"])
+            bad = max(wfail.items(), key=lambda kv: kv[1], default=("", 0))
+            if bad[1] >= 4:                                                             # the same file could not be written four times in a row: say so and stop, instead of going round for ever
+                await emit({"type": "error", "message": f"Stopped: {bad[0]} could not be changed after {bad[1]} tries (the edits did not match, or it already exists). Zeus-Agent will try again with a different approach."})
+                return {"status": "loop_detected", "text": last_text, "wrote": wrote, "steps": steps}
+            if bad[1] >= 2 and not nudge:                                               # two failed writes to one file: tell the model exactly how to get it done
+                nudge = (f"Your last {bad[1]} attempts to change {bad[0]} failed. Do not edit it in pieces again. Call create_file with path \"{bad[0]}\", the COMPLETE new content of the file (keep everything that must stay), "
+                         "and overwrite true: that replaces the file in one step. If you need the current content, call read_file on it first.")
             if stuck >= 2:
                 if not forced_text:
                     # Before giving up, ask once for an answer in plain words: usually the model already has what it needs (an empty folder, a failing command)
@@ -347,6 +414,43 @@ class AgentEngine:
                 nudge = ("You just made the same tool call twice and got the same result, so calling it again will not change anything." + seen + " Use what you already know: "
                          "either take a different step, or answer the user in plain words now.")
         return {"status": "step_limit", "text": last_text, "wrote": wrote, "steps": steps}
+
+    # ------------------------------------------------------------------ delegate_task: isolated subagents
+    async def _delegate(self, ctx: ToolContext, session: dict, model: str, tasks: list[dict]) -> list[dict]:
+        """Run each task as a subagent: its own conversation (a temporary session), only the tools of its role, no way to ask the user, plan, learn or delegate, a step limit; it returns its
+        final text. They run at the same time. The user's permission rules apply to everything they do (a permission request names the subagent)."""
+        from ..workspace.sessions import SessionManager
+        from ..toolchain.engine import SCHEMA_BY_NAME
+        sm = SessionManager(self.db)
+
+        async def one(i: int, t: dict) -> dict:
+            names = set(orch.DELEGATE_ROLES[t["role"]]) & (ctx.allowed if ctx.allowed is not None else set(orch.DELEGATE_ROLES[t["role"]]))      # never more than the parent may do
+            child = sm.create(ctx.project["id"], f"Subagent {i + 1}: {t['goal'][:40]}", model, session.get("num_ctx"))
+            tag = f"subagent-{i + 1}"
+
+            async def emit(ev: dict):
+                if ev.get("type") in ("tool_call", "permission_decision", "command_start", "command_output", "command_end", "file_change", "memory_saved", "skill_saved"):
+                    await ctx.emit({**ev, "agent": tag, "subagent": i + 1})
+            cctx = ToolContext(project=ctx.project, session_id=child["id"], agent=tag, perms=ctx.perms, db=self.db, runner=ctx.runner, emit=emit, request=ctx.request,
+                               skills=ctx.skills, workspace=ctx.workspace, depth=1, allowed=names, write_set=ctx.write_set)
+            spec = AgentSpec(name=tag, system_prompt=BASE_PROMPT, tools=[{"type": "function", "function": SCHEMA_BY_NAME[n]} for n in sorted(names) if n in SCHEMA_BY_NAME and (n != "use_skill" or ctx.skills)],
+                             persona=SUBAGENT_NOTE.format(role=t["role"]), allowed=names)
+            prompt = t["goal"] + (f"\n\nWhat you need to know:\n{t['context']}" if t["context"] else "")
+            await ctx.emit({"type": "subagent", "index": i + 1, "status": "started", "goal": t["goal"][:200], "role": t["role"]})
+            self._save(child["id"], "user", "user", prompt)
+            try:
+                res = await self.loop(cctx, sm.get(child["id"]), spec, model, True, prompt, step_limit=orch.DELEGATE_MAX_STEPS)
+                status = "completed" if res["status"] == "completed" else res["status"]
+                summary = (res["text"] or "").strip()[:3000] or "(the subagent finished without a report)"
+                if status == "step_limit":
+                    summary = f"(ran out of steps) {summary}"
+            except Exception as e:  # noqa: BLE001 - one subagent failing must not take the others down
+                status, summary = "error", f"{type(e).__name__}: {e}"
+            finally:
+                sm.delete(child["id"])
+            await ctx.emit({"type": "subagent", "index": i + 1, "status": status, "summary": summary[:600]})
+            return {"goal": t["goal"], "role": t["role"], "status": status, "summary": summary}
+        return list(await asyncio.gather(*(one(i, t) for i, t in enumerate(tasks))))
 
     @staticmethod
     def _repeat_guard(recent: list[str], calls: list[dict]) -> int:

@@ -6,11 +6,15 @@ names it uses, so a router's first lines say exactly what it depends on.
 """
 from __future__ import annotations
 
+import os
+import signal
 import asyncio
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 
 from ..agents.engine import AgentEngine
+from ..orchestrator import portguard
 from ..agents.mission import MissionRunner
 from ..agents.router import AutoRouter
 from ..agents.usagelog import UsageLog
@@ -24,6 +28,8 @@ from ..system.about import about as about_info
 from ..toolchain.engine import ToolEngine
 from ..toolchain.permissions import PermissionManager, parse_custom
 from ..toolchain.runner import Runner
+from ..workspace import layout
+from ..workspace.eventlog import EventLog
 from ..workspace.projects import ProjectError, ProjectManager
 from ..workspace.activity import Activity
 from ..workspace.runtime import SessionRuntime
@@ -40,7 +46,8 @@ class ApiContext:
         self.runner, self.tools = Runner(), ToolEngine()
         self.downloads = DownloadManager(db)
         self.zfiles = zfiles = ZeusFiles(db)
-        self.restored = zfiles.restore_home()          # settings / projects / sessions found in ~/.zeus and <project>/.zeus
+        self.restored = zfiles.restore_home()          # settings from ~/.zeus; the conversations of each known folder and of the chats with no folder
+        self.projects.prune_missing()                  # a folder that was deleted is forgotten, with its conversations here (the index follows the folders)
         self.projects.backfill_kinds()                 # projects that already have a pipeline are Orchestrator projects
         self.sessions.files = zfiles
         db.on_recreated = zfiles.restore_home
@@ -49,12 +56,15 @@ class ApiContext:
         self.ollama = OllamaProvider(db.get_setting("ollama_url", config.DEFAULT_OLLAMA))
         self.state_store = StateStore()
         self.runtimes: dict[int, SessionRuntime] = {}
+        self.launches: dict[str, dict] = {}            # programs started by the Orchestrator's Launch button (api/routes/orchestrator/launching.py), stopped when the app closes
+        portguard.LAUNCHES = self.launches                                           # (Verification stops a Launch program that still holds the project's port)
         self.agent = AgentEngine(db, self.ollama, self.tools)
         self.agent.on_change = zfiles.schedule
         self.auto = AutoRouter(db, lambda: self.ollama)
         self.agent.router = self.auto
         self.mission_runner = MissionRunner(db, self.agent)
         app.state.db, app.state.runtimes, app.state.projects, app.state.zfiles, app.state.downloads = db, self.runtimes, self.projects, zfiles, self.downloads
+        app.state.agent_background = self.agent.background
         zfiles.write_home()
 
     # ------------------------------------------------------------------ helpers used by several routers
@@ -88,8 +98,18 @@ class ApiContext:
             s = self.sessions.get(sid)
             if not s:
                 raise HTTPException(404, "unknown session")
-            self.runtimes[sid] = SessionRuntime(sid, self.project_perms(self.projects.get(s["project_id"])))
+            rt = self.runtimes[sid] = SessionRuntime(sid, self.project_perms(self.projects.get(s["project_id"])))
+            if layout.valid_uid(s.get("uid")):
+                rt.log = EventLog(s["uid"], lambda: self.event_file(sid), lambda: os.environ.get("ZEUS_EVENT_LOG", "").lower() != "off" and self.db.get_setting("event_log") != "off")
         return self.runtimes[sid]
+
+    def event_file(self, sid: int) -> Path:
+        """Where a conversation's event log is now: with its folder (chat or Orchestrator), or in the tool's home for a chat that has no folder. Follows the conversation when it moves."""
+        s = self.sessions.get(sid)
+        p = self.projects.get(s["project_id"])
+        if layout.is_scratch(p["path"]):
+            return layout.folderless_events(s["uid"], self.zfiles.home)
+        return layout.events_file(p["path"], s.get("scope") or "chat", s["uid"])
 
     async def release(self) -> dict:
         """Give back what the app holds, when it closes: stop the running answers and commands, and unload from GPU/VRAM/RAM the models it loaded.
@@ -102,6 +122,19 @@ class ApiContext:
                 rt.task.cancel()
                 stopped += 1
         self.runner.cancel_all()
+        for info in list(self.launches.values()):                                       # servers started by Launch go with the app
+            try:
+                os.killpg(info["proc"].pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+            if info.get("publisher"):                                                   # the port a sandboxed server was published on is given back too
+                try:
+                    await info["publisher"].stop()
+                except Exception:  # noqa: BLE001
+                    pass
+            if info.get("plan"):
+                info["plan"].cleanup()
+        self.launches.clear()
         try:
             unloaded = await asyncio.wait_for(self.ollama.release(), 15)
         except Exception:  # noqa: BLE001 - closing must never hang or fail on this
